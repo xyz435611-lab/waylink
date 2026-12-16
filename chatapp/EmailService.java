@@ -115,7 +115,9 @@ public class EmailService {
 
         HttpResponse<String> resp = http.send(req, HttpResponse.BodyHandlers.ofString());
         if (resp.statusCode() < 200 || resp.statusCode() >= 400) {
-            throw new IllegalStateException("Email webhook failed (HTTP " + resp.statusCode() + ")");
+            throw new IllegalStateException(
+                "Email webhook failed (HTTP " + resp.statusCode() + " -> " + resp.uri() + ")"
+            );
         }
     }
 
