@@ -23,9 +23,9 @@ public class SignUpView extends StackPane {
         Label title = new Label("Create Waylink Account");
         title.getStyleClass().add("login-title");
 
-        // Optional profile picture
+        // Profile picture
         StackPane avatarPreview = Icons.avatar("W", Color.web("#6415D5"), 56, false);
-        Button pickAvatarBtn = new Button("Choose Profile Picture (Optional)");
+        Button pickAvatarBtn = new Button("Choose Profile Picture");
         pickAvatarBtn.getStyleClass().add("secondary-btn");
 
         HBox avatarRow = new HBox(12, avatarPreview, pickAvatarBtn);
@@ -141,7 +141,7 @@ public class SignUpView extends StackPane {
 
             new Thread(() -> {
                 try {
-                    Models.UserProfile user = DatabaseManager.registerUser(
+                    Models.UserProfile user = CloudSession.register(
                         email, pass, username, phone, country, bio, selectedAvatarPath
                     );
                     Platform.runLater(() -> onSignedUpNeedsVerify.accept(user));
@@ -149,7 +149,7 @@ public class SignUpView extends StackPane {
                     Platform.runLater(() -> {
                         submitBtn.setDisable(false);
                         submitBtn.setText("Sign Up & Send Verification Email");
-                        showError(errorLbl, ex.getMessage());
+                        showError(errorLbl, "Username or Password invalid");
                     });
                 }
             }).start();

@@ -14,11 +14,6 @@ import java.time.Instant;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 
-/**
- * Standalone Waylink Cloud Server:
- * Handles WebSocket real-time chat, presence, typing, media relay,
- * PostgreSQL persistence, and Gmail verification.
- */
 public class WaylinkCloudServer extends WebSocketServer {
 
     private final Map<String, WebSocket> onlineByEmail = new ConcurrentHashMap<>();
@@ -46,7 +41,6 @@ public class WaylinkCloudServer extends WebSocketServer {
             Class.forName("org.postgresql.Driver");
             String databaseUrl = System.getenv("DATABASE_URL");
             if (databaseUrl != null && !databaseUrl.isBlank()) {
-                // Convert postgresql://user:pass@host:port/db into JDBC URL
                 URI uri = new URI(databaseUrl.replaceFirst("^postgres://", "postgresql://"));
                 String userInfo = uri.getUserInfo();
                 if (userInfo != null && userInfo.contains(":")) {
@@ -81,12 +75,16 @@ public class WaylinkCloudServer extends WebSocketServer {
                         avatar_b64 TEXT DEFAULT '',
                         avatar_color VARCHAR(16) DEFAULT '#6415D5',
                         verified BOOLEAN DEFAULT FALSE,
+                        two_factor_enabled BOOLEAN DEFAULT TRUE,
+                        hide_phone BOOLEAN DEFAULT FALSE,
                         verification_code_hash VARCHAR(128),
                         verification_expires_at TIMESTAMP,
                         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
                     )
                 """);
                 st.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS avatar_b64 TEXT DEFAULT ''");
+                st.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS two_factor_enabled BOOLEAN DEFAULT TRUE");
+                st.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS hide_phone BOOLEAN DEFAULT FALSE");
 
                 st.execute("""
                     CREATE TABLE IF NOT EXISTS user_contacts (
@@ -98,18 +96,48 @@ public class WaylinkCloudServer extends WebSocketServer {
                 """);
 
                 st.execute("""
+                    CREATE TABLE IF NOT EXISTS blocked_users (
+                        owner_email VARCHAR(255) NOT NULL,
+                        blocked_email VARCHAR(255) NOT NULL,
+                        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                        PRIMARY KEY (owner_email, blocked_email)
+                    )
+                """);
+
+                st.execute("""
+                    CREATE TABLE IF NOT EXISTS chat_groups (
+                        id VARCHAR(64) PRIMARY KEY,
+                        name VARCHAR(150) NOT NULL,
+                        created_by VARCHAR(255) NOT NULL,
+                        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                    )
+                """);
+
+                st.execute("""
+                    CREATE TABLE IF NOT EXISTS group_members (
+                        group_id VARCHAR(64) NOT NULL,
+                        member_email VARCHAR(255) NOT NULL,
+                        PRIMARY KEY (group_id, member_email)
+                    )
+                """);
+
+                st.execute("""
                     CREATE TABLE IF NOT EXISTS messages (
                         id SERIAL PRIMARY KEY,
+                        msg_id VARCHAR(64) DEFAULT '',
                         sender_email VARCHAR(255) NOT NULL,
                         recipient_email VARCHAR(255) NOT NULL,
                         body TEXT NOT NULL,
                         sent_epoch BIGINT DEFAULT 0,
+                        status VARCHAR(16) DEFAULT 'SENT',
                         media_type VARCHAR(20) DEFAULT '',
                         media_name VARCHAR(255) DEFAULT '',
                         media_size VARCHAR(50) DEFAULT '',
                         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
                     )
                 """);
+                st.execute("ALTER TABLE messages ADD COLUMN IF NOT EXISTS msg_id VARCHAR(64) DEFAULT ''");
+                st.execute("ALTER TABLE messages ADD COLUMN IF NOT EXISTS status VARCHAR(16) DEFAULT 'SENT'");
             }
             System.out.println("[waylink-cloud] PostgreSQL connected.");
         } catch (Exception e) {
@@ -122,8 +150,7 @@ public class WaylinkCloudServer extends WebSocketServer {
     }
 
     @Override
-    public void onOpen(WebSocket conn, ClientHandshake handshake) {
-    }
+    public void onOpen(WebSocket conn, ClientHandshake handshake) {}
 
     @Override
     public void onClose(WebSocket conn, int code, String reason, boolean remote) {
@@ -147,25 +174,93 @@ public class WaylinkCloudServer extends WebSocketServer {
             broadcastOnlineList();
         } else if ("GET_ONLINE".equals(cmd)) {
             if (conn.isOpen()) conn.send("ONLINE_LIST|" + String.join(",", onlineByEmail.keySet()));
-        } else if ("MSG".equals(cmd) && parts.length >= 5) {
+        } else if ("MSG".equals(cmd) && parts.length >= 6) {
+            // MSG|from|to|epoch|msgId|b64Body
             String from = parts[1].trim().toLowerCase();
             String to = parts[2].trim().toLowerCase();
+            if (isBlockedBetween(to, from)) return;
             long epoch = parseLong(parts[3], System.currentTimeMillis());
-            String body = dec(parts[4]);
-            saveTextMessage(from, to, body, epoch);
+            String msgId = parts[4];
+            String body = dec(parts[5]);
             WebSocket target = onlineByEmail.get(to);
+            String initialStatus = (target != null && target.isOpen()) ? "DELIVERED" : "SENT";
+            saveTextMessage(msgId, from, to, body, epoch, initialStatus);
+            if (target != null && target.isOpen()) {
+                target.send(message);
+                if (conn.isOpen()) conn.send("MSG_STATUS|" + to + "|" + from + "|" + msgId + "|DELIVERED");
+            }
+        } else if ("MSG_STATUS".equals(cmd) && parts.length >= 5) {
+            // MSG_STATUS|fromReader|toSender|msgId|READ
+            String toSender = parts[2].trim().toLowerCase();
+            String msgId = parts[3];
+            String status = parts[4];
+            updateMessageStatus(msgId, status);
+            WebSocket target = onlineByEmail.get(toSender);
             if (target != null && target.isOpen()) target.send(message);
-        } else if ("MEDIA".equals(cmd) && parts.length >= 8) {
+        } else if ("PRIVATE_MSG".equals(cmd) && parts.length >= 6) {
+            // Ephemeral: NEVER saved to PostgreSQL
             String from = parts[1].trim().toLowerCase();
             String to = parts[2].trim().toLowerCase();
-            long epoch = parseLong(parts[3], System.currentTimeMillis());
-            saveMediaMeta(from, to, parts[4], dec(parts[5]), parts[6], epoch);
+            if (isBlockedBetween(to, from)) return;
             WebSocket target = onlineByEmail.get(to);
             if (target != null && target.isOpen()) target.send(message);
+        } else if ("PRIVATE_SEEN".equals(cmd) && parts.length >= 4) {
+            String to = parts[2].trim().toLowerCase();
+            WebSocket target = onlineByEmail.get(to);
+            if (target != null && target.isOpen()) target.send(message);
+        } else if ("GROUP_MSG".equals(cmd) && parts.length >= 7) {
+            // GROUP_MSG|groupId|fromEmail|fromNameB64|epoch|msgId|b64Body
+            String groupId = parts[1].trim();
+            String from = parts[2].trim().toLowerCase();
+            long epoch = parseLong(parts[4], System.currentTimeMillis());
+            String msgId = parts[5];
+            String body = dec(parts[6]);
+            saveTextMessage(msgId, from, "group:" + groupId, body, epoch, "DELIVERED");
+            for (String member : getGroupMembers(groupId)) {
+                if (!member.equalsIgnoreCase(from)) {
+                    WebSocket target = onlineByEmail.get(member.toLowerCase());
+                    if (target != null && target.isOpen()) target.send(message);
+                }
+            }
+        } else if ("MEDIA".equals(cmd) && parts.length >= 9) {
+            // MEDIA|from|to|epoch|msgId|mediaType|b64Name|size|gzipB64Data
+            String from = parts[1].trim().toLowerCase();
+            String to = parts[2].trim().toLowerCase();
+            if (!to.startsWith("group:") && isBlockedBetween(to, from)) return;
+            long epoch = parseLong(parts[3], System.currentTimeMillis());
+            String msgId = parts[4];
+            saveMediaMeta(msgId, from, to, parts[5], dec(parts[6]), parts[7], epoch);
+            if (to.startsWith("group:")) {
+                String gid = to.substring("group:".length());
+                for (String member : getGroupMembers(gid)) {
+                    if (!member.equalsIgnoreCase(from)) {
+                        WebSocket target = onlineByEmail.get(member.toLowerCase());
+                        if (target != null && target.isOpen()) target.send(message);
+                    }
+                }
+            } else {
+                WebSocket target = onlineByEmail.get(to);
+                if (target != null && target.isOpen()) {
+                    target.send(message);
+                    if (conn.isOpen()) conn.send("MSG_STATUS|" + to + "|" + from + "|" + msgId + "|DELIVERED");
+                }
+            }
         } else if ("TYPING".equals(cmd) && parts.length >= 4) {
             String to = parts[2].trim().toLowerCase();
             WebSocket target = onlineByEmail.get(to);
             if (target != null && target.isOpen()) target.send(message);
+        } else if ("PIN_MSG".equals(cmd) && parts.length >= 4) {
+            String to = parts[2].trim().toLowerCase();
+            if (to.startsWith("group:")) {
+                String gid = to.substring("group:".length());
+                for (String member : getGroupMembers(gid)) {
+                    WebSocket target = onlineByEmail.get(member.toLowerCase());
+                    if (target != null && target.isOpen()) target.send(message);
+                }
+            } else {
+                WebSocket target = onlineByEmail.get(to);
+                if (target != null && target.isOpen()) target.send(message);
+            }
         } else if ("PROFILE_UPDATE".equals(cmd) && parts.length >= 7) {
             for (WebSocket ws : onlineByEmail.values()) {
                 if (ws != conn && ws.isOpen()) ws.send(message);
@@ -186,18 +281,16 @@ public class WaylinkCloudServer extends WebSocketServer {
                     try (Connection c = getConn(); PreparedStatement ps = c.prepareStatement("SELECT * FROM users WHERE email = ?")) {
                         ps.setString(1, email);
                         ResultSet rs = ps.executeQuery();
-                        if (!rs.next()) {
-                            sendErr(conn, reqId, "No account found for that email. Please Sign Up first.");
-                            return;
-                        }
-                        if (!SecurityUtil.verifyPassword(pass, rs.getString("password_hash"))) {
-                            sendErr(conn, reqId, "Incorrect email or password.");
+                        if (!rs.next() || !SecurityUtil.verifyPassword(pass, rs.getString("password_hash"))) {
+                            sendErr(conn, reqId, "Username or Password invalid");
                             return;
                         }
                         boolean verified = rs.getBoolean("verified");
+                        boolean twoFactor = rs.getBoolean("two_factor_enabled");
                         String username = rs.getString("username");
-                        String serialized = serializeUser(rs);
-                        if (!verified) {
+                        String serialized = serializeUser(rs, true);
+                        boolean needsCode = !verified || twoFactor;
+                        if (needsCode) {
                             String code = SecurityUtil.generateVerificationCode();
                             String codeHash = SecurityUtil.hashToken(code);
                             Timestamp exp = Timestamp.from(Instant.now().plusSeconds(600));
@@ -210,7 +303,7 @@ public class WaylinkCloudServer extends WebSocketServer {
                             }
                             EmailService.sendVerificationEmail(email, username, code);
                         }
-                        sendOk(conn, reqId, serialized);
+                        sendOk(conn, reqId, needsCode + "|" + serialized);
                     }
                 }
                 case "REGISTER" -> {
@@ -225,7 +318,7 @@ public class WaylinkCloudServer extends WebSocketServer {
 
                     String strengthErr = SecurityUtil.validatePasswordStrength(pass);
                     if (strengthErr != null) {
-                        sendErr(conn, reqId, strengthErr);
+                        sendErr(conn, reqId, "Username or Password invalid");
                         return;
                     }
 
@@ -240,11 +333,10 @@ public class WaylinkCloudServer extends WebSocketServer {
                             chk.setString(1, email);
                             chk.setString(2, username);
                             if (chk.executeQuery().next()) {
-                                sendErr(conn, reqId, "Email or username is already registered.");
+                                sendErr(conn, reqId, "Username or Password invalid");
                                 return;
                             }
                         }
-                        // Clean up any incomplete/unverified sign-up attempt for this email or username
                         try (PreparedStatement del = c.prepareStatement(
                             "DELETE FROM users WHERE (email = ? OR username = ?) AND verified = FALSE")) {
                             del.setString(1, email);
@@ -255,8 +347,8 @@ public class WaylinkCloudServer extends WebSocketServer {
                         if (!first.isEmpty()) first = Character.toUpperCase(first.charAt(0)) + first.substring(1);
 
                         try (PreparedStatement ins = c.prepareStatement("""
-                            INSERT INTO users (email, password_hash, first_name, last_name, phone, username, country, bio, avatar_b64, avatar_color, verified, verification_code_hash, verification_expires_at)
-                            VALUES (?, ?, ?, '', ?, ?, ?, ?, ?, '#6415D5', FALSE, ?, ?)
+                            INSERT INTO users (email, password_hash, first_name, last_name, phone, username, country, bio, avatar_b64, avatar_color, verified, two_factor_enabled, hide_phone, verification_code_hash, verification_expires_at)
+                            VALUES (?, ?, ?, '', ?, ?, ?, ?, ?, '#6415D5', FALSE, TRUE, FALSE, ?, ?)
                         """)) {
                             ins.setString(1, email);
                             ins.setString(2, passHash);
@@ -275,7 +367,7 @@ public class WaylinkCloudServer extends WebSocketServer {
                     try (Connection c = getConn(); PreparedStatement ps = c.prepareStatement("SELECT * FROM users WHERE email = ?")) {
                         ps.setString(1, email);
                         ResultSet rs = ps.executeQuery();
-                        if (rs.next()) sendOk(conn, reqId, serializeUser(rs));
+                        if (rs.next()) sendOk(conn, reqId, serializeUser(rs, true));
                     }
                 }
                 case "VERIFY" -> {
@@ -286,7 +378,7 @@ public class WaylinkCloudServer extends WebSocketServer {
                         ps.setString(1, email);
                         ResultSet rs = ps.executeQuery();
                         if (!rs.next()) {
-                            sendErr(conn, reqId, "User not found.");
+                            sendErr(conn, reqId, "Username or Password invalid");
                             return;
                         }
                         String expHash = rs.getString("verification_code_hash");
@@ -333,7 +425,7 @@ public class WaylinkCloudServer extends WebSocketServer {
                         ps.setString(2, uq);
                         ps.setString(3, excl);
                         ResultSet rs = ps.executeQuery();
-                        if (rs.next()) sendOk(conn, reqId, serializeUser(rs));
+                        if (rs.next()) sendOk(conn, reqId, serializeUser(rs, false));
                         else sendErr(conn, reqId, "NOT_FOUND");
                     }
                 }
@@ -364,7 +456,7 @@ public class WaylinkCloudServer extends WebSocketServer {
                         ResultSet rs = ps.executeQuery();
                         while (rs.next()) {
                             if (sb.length() > 0) sb.append(";");
-                            sb.append(serializeUser(rs));
+                            sb.append(serializeUser(rs, false));
                         }
                     }
                     sendOk(conn, reqId, sb.toString());
@@ -373,25 +465,38 @@ public class WaylinkCloudServer extends WebSocketServer {
                     String uA = dec(parts[3]).toLowerCase();
                     String uB = dec(parts[4]).toLowerCase();
                     StringBuilder sb = new StringBuilder();
-                    try (Connection c = getConn(); PreparedStatement ps = c.prepareStatement("""
-                        SELECT sender_email, body, sent_epoch, media_type, media_name, media_size FROM messages
-                        WHERE (sender_email = ? AND recipient_email = ?) OR (sender_email = ? AND recipient_email = ?)
-                        ORDER BY id ASC
-                    """)) {
-                        ps.setString(1, uA);
-                        ps.setString(2, uB);
-                        ps.setString(3, uB);
-                        ps.setString(4, uA);
+                    try (Connection c = getConn()) {
+                        PreparedStatement ps;
+                        if (uB.startsWith("group:")) {
+                            ps = c.prepareStatement("""
+                                SELECT msg_id, sender_email, body, sent_epoch, status, media_type, media_name, media_size
+                                FROM messages WHERE recipient_email = ? ORDER BY id ASC
+                            """);
+                            ps.setString(1, uB);
+                        } else {
+                            ps = c.prepareStatement("""
+                                SELECT msg_id, sender_email, body, sent_epoch, status, media_type, media_name, media_size FROM messages
+                                WHERE (sender_email = ? AND recipient_email = ?) OR (sender_email = ? AND recipient_email = ?)
+                                ORDER BY id ASC
+                            """);
+                            ps.setString(1, uA);
+                            ps.setString(2, uB);
+                            ps.setString(3, uB);
+                            ps.setString(4, uA);
+                        }
                         ResultSet rs = ps.executeQuery();
                         while (rs.next()) {
                             if (sb.length() > 0) sb.append(";");
-                            sb.append(enc(rs.getString("sender_email"))).append(",")
+                            sb.append(enc(rs.getString("msg_id"))).append(",")
+                              .append(enc(rs.getString("sender_email"))).append(",")
                               .append(enc(rs.getString("body"))).append(",")
                               .append(rs.getLong("sent_epoch")).append(",")
+                              .append(enc(rs.getString("status"))).append(",")
                               .append(enc(rs.getString("media_type"))).append(",")
                               .append(enc(rs.getString("media_name"))).append(",")
                               .append(enc(rs.getString("media_size")));
                         }
+                        ps.close();
                     }
                     sendOk(conn, reqId, sb.toString());
                 }
@@ -411,47 +516,193 @@ public class WaylinkCloudServer extends WebSocketServer {
                     }
                     sendOk(conn, reqId, "OK");
                 }
+                case "UPDATE_PRIVACY" -> {
+                    String email = dec(parts[3]).toLowerCase();
+                    boolean twoFa = Boolean.parseBoolean(parts[4]);
+                    boolean hidePhone = Boolean.parseBoolean(parts[5]);
+                    try (Connection c = getConn(); PreparedStatement ps = c.prepareStatement(
+                        "UPDATE users SET two_factor_enabled = ?, hide_phone = ? WHERE email = ?")) {
+                        ps.setBoolean(1, twoFa);
+                        ps.setBoolean(2, hidePhone);
+                        ps.setString(3, email);
+                        ps.executeUpdate();
+                    }
+                    sendOk(conn, reqId, "OK");
+                }
+                case "BLOCK_USER" -> {
+                    try (Connection c = getConn(); PreparedStatement ps = c.prepareStatement(
+                        "INSERT INTO blocked_users (owner_email, blocked_email) VALUES (?, ?) ON CONFLICT DO NOTHING")) {
+                        ps.setString(1, dec(parts[3]).toLowerCase());
+                        ps.setString(2, dec(parts[4]).toLowerCase());
+                        ps.executeUpdate();
+                    }
+                    sendOk(conn, reqId, "OK");
+                }
+                case "UNBLOCK_USER" -> {
+                    try (Connection c = getConn(); PreparedStatement ps = c.prepareStatement(
+                        "DELETE FROM blocked_users WHERE owner_email = ? AND blocked_email = ?")) {
+                        ps.setString(1, dec(parts[3]).toLowerCase());
+                        ps.setString(2, dec(parts[4]).toLowerCase());
+                        ps.executeUpdate();
+                    }
+                    sendOk(conn, reqId, "OK");
+                }
+                case "LOAD_BLOCKED" -> {
+                    String owner = dec(parts[3]).toLowerCase();
+                    StringBuilder sb = new StringBuilder();
+                    try (Connection c = getConn(); PreparedStatement ps = c.prepareStatement("""
+                        SELECT u.* FROM users u INNER JOIN blocked_users bu ON LOWER(u.email) = LOWER(bu.blocked_email)
+                        WHERE LOWER(bu.owner_email) = ?
+                    """)) {
+                        ps.setString(1, owner);
+                        ResultSet rs = ps.executeQuery();
+                        while (rs.next()) {
+                            if (sb.length() > 0) sb.append(";");
+                            sb.append(serializeUser(rs, false));
+                        }
+                    }
+                    sendOk(conn, reqId, sb.toString());
+                }
+                case "CREATE_GROUP" -> {
+                    String owner = dec(parts[3]).toLowerCase();
+                    String name = dec(parts[4]).trim();
+                    String[] members = dec(parts[5]).split(",");
+                    String gid = UUID.randomUUID().toString().substring(0, 8);
+                    try (Connection c = getConn()) {
+                        try (PreparedStatement ps = c.prepareStatement(
+                            "INSERT INTO chat_groups (id, name, created_by) VALUES (?, ?, ?)")) {
+                            ps.setString(1, gid);
+                            ps.setString(2, name);
+                            ps.setString(3, owner);
+                            ps.executeUpdate();
+                        }
+                        try (PreparedStatement pm = c.prepareStatement(
+                            "INSERT INTO group_members (group_id, member_email) VALUES (?, ?) ON CONFLICT DO NOTHING")) {
+                            pm.setString(1, gid);
+                            pm.setString(2, owner);
+                            pm.executeUpdate();
+                            for (String m : members) {
+                                if (!m.isBlank()) {
+                                    pm.setString(1, gid);
+                                    pm.setString(2, m.trim().toLowerCase());
+                                    pm.executeUpdate();
+                                }
+                            }
+                        }
+                    }
+                    sendOk(conn, reqId, gid);
+                }
+                case "ADD_GROUP_MEMBER" -> {
+                    String gid = dec(parts[3]).trim();
+                    String member = dec(parts[4]).trim().toLowerCase();
+                    try (Connection c = getConn(); PreparedStatement pm = c.prepareStatement(
+                        "INSERT INTO group_members (group_id, member_email) VALUES (?, ?) ON CONFLICT DO NOTHING")) {
+                        pm.setString(1, gid);
+                        pm.setString(2, member);
+                        pm.executeUpdate();
+                    }
+                    sendOk(conn, reqId, "OK");
+                }
+                case "LOAD_GROUPS" -> {
+                    String email = dec(parts[3]).toLowerCase();
+                    StringBuilder sb = new StringBuilder();
+                    try (Connection c = getConn(); PreparedStatement ps = c.prepareStatement("""
+                        SELECT g.id, g.name FROM chat_groups g
+                        INNER JOIN group_members gm ON g.id = gm.group_id
+                        WHERE LOWER(gm.member_email) = ?
+                    """)) {
+                        ps.setString(1, email);
+                        ResultSet rs = ps.executeQuery();
+                        while (rs.next()) {
+                            String gid = rs.getString("id");
+                            String gname = rs.getString("name");
+                            List<String> mems = getGroupMembers(gid);
+                            if (sb.length() > 0) sb.append(";");
+                            sb.append(enc(gid)).append(",").append(enc(gname)).append(",").append(enc(String.join(",", mems)));
+                        }
+                    }
+                    sendOk(conn, reqId, sb.toString());
+                }
             }
         } catch (Exception e) {
             sendErr(conn, reqId, e.getMessage() == null ? "Server error" : e.getMessage());
         }
     }
 
-    private String serializeUser(ResultSet rs) throws SQLException {
+    private boolean isBlockedBetween(String owner, String sender) {
+        try (Connection c = getConn(); PreparedStatement ps = c.prepareStatement(
+            "SELECT 1 FROM blocked_users WHERE owner_email = ? AND blocked_email = ?")) {
+            ps.setString(1, owner);
+            ps.setString(2, sender);
+            return ps.executeQuery().next();
+        } catch (SQLException e) {
+            return false;
+        }
+    }
+
+    private List<String> getGroupMembers(String groupId) {
+        List<String> list = new ArrayList<>();
+        try (Connection c = getConn(); PreparedStatement ps = c.prepareStatement(
+            "SELECT member_email FROM group_members WHERE group_id = ?")) {
+            ps.setString(1, groupId);
+            ResultSet rs = ps.executeQuery();
+            while (rs.next()) list.add(rs.getString("member_email"));
+        } catch (SQLException ignored) {}
+        return list;
+    }
+
+    private String serializeUser(ResultSet rs, boolean isSelf) throws SQLException {
+        boolean hidePhone = rs.getBoolean("hide_phone");
+        String phone = (!isSelf && hidePhone) ? "Hidden" : rs.getString("phone");
         return String.join(",",
             enc(rs.getString("email")),
             enc(rs.getString("first_name")),
             enc(rs.getString("last_name")),
-            enc(rs.getString("phone")),
+            enc(phone),
             enc(rs.getString("username")),
             enc(rs.getString("country")),
             enc(rs.getString("bio")),
             enc(rs.getString("avatar_color")),
             String.valueOf(rs.getBoolean("verified")),
+            String.valueOf(rs.getBoolean("two_factor_enabled")),
+            String.valueOf(hidePhone),
             rs.getString("avatar_b64") == null ? "" : rs.getString("avatar_b64")
         );
     }
 
-    private void saveTextMessage(String from, String to, String body, long epoch) {
+    private void saveTextMessage(String msgId, String from, String to, String body, long epoch, String status) {
         try (Connection c = getConn(); PreparedStatement ps = c.prepareStatement(
-            "INSERT INTO messages (sender_email, recipient_email, body, sent_epoch) VALUES (?, ?, ?, ?)")) {
-            ps.setString(1, from);
-            ps.setString(2, to);
-            ps.setString(3, body);
-            ps.setLong(4, epoch);
+            "INSERT INTO messages (msg_id, sender_email, recipient_email, body, sent_epoch, status) VALUES (?, ?, ?, ?, ?, ?)")) {
+            ps.setString(1, msgId);
+            ps.setString(2, from);
+            ps.setString(3, to);
+            ps.setString(4, body);
+            ps.setLong(5, epoch);
+            ps.setString(6, status);
             ps.executeUpdate();
         } catch (SQLException ignored) {}
     }
 
-    private void saveMediaMeta(String from, String to, String mType, String mName, String mSize, long epoch) {
+    private void saveMediaMeta(String msgId, String from, String to, String mType, String mName, String mSize, long epoch) {
         try (Connection c = getConn(); PreparedStatement ps = c.prepareStatement(
-            "INSERT INTO messages (sender_email, recipient_email, body, sent_epoch, media_type, media_name, media_size) VALUES (?, ?, '', ?, ?, ?, ?)")) {
-            ps.setString(1, from);
-            ps.setString(2, to);
-            ps.setLong(3, epoch);
-            ps.setString(4, mType);
-            ps.setString(5, mName);
-            ps.setString(6, mSize);
+            "INSERT INTO messages (msg_id, sender_email, recipient_email, body, sent_epoch, status, media_type, media_name, media_size) VALUES (?, ?, ?, '', ?, 'DELIVERED', ?, ?, ?)")) {
+            ps.setString(1, msgId);
+            ps.setString(2, from);
+            ps.setString(3, to);
+            ps.setLong(4, epoch);
+            ps.setString(5, mType);
+            ps.setString(6, mName);
+            ps.setString(7, mSize);
+            ps.executeUpdate();
+        } catch (SQLException ignored) {}
+    }
+
+    private void updateMessageStatus(String msgId, String status) {
+        if (msgId == null || msgId.isBlank()) return;
+        try (Connection c = getConn(); PreparedStatement ps = c.prepareStatement(
+            "UPDATE messages SET status = ? WHERE msg_id = ?")) {
+            ps.setString(1, status);
+            ps.setString(2, msgId);
             ps.executeUpdate();
         } catch (SQLException ignored) {}
     }

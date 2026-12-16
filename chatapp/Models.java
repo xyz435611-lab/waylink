@@ -8,8 +8,13 @@ import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.UUID;
 
 public class Models {
+
+    public enum DeliveryStatus {
+        SENT, DELIVERED, READ
+    }
 
     private static final DateTimeFormatter FMT_12 = DateTimeFormatter.ofPattern("h:mm a");
     private static final DateTimeFormatter FMT_24 = DateTimeFormatter.ofPattern("HH:mm");
@@ -30,10 +35,18 @@ public class Models {
         public String avatarPath;
         public Color avatarColor;
         public boolean verified;
+        public boolean twoFactorEnabled;
+        public boolean hidePhone;
 
         public UserProfile(String firstName, String lastName, String email, String phone,
                            String username, String country, String bio, String avatarPath,
                            Color avatarColor, boolean verified) {
+            this(firstName, lastName, email, phone, username, country, bio, avatarPath, avatarColor, verified, true, false);
+        }
+
+        public UserProfile(String firstName, String lastName, String email, String phone,
+                           String username, String country, String bio, String avatarPath,
+                           Color avatarColor, boolean verified, boolean twoFactorEnabled, boolean hidePhone) {
             this.firstName = firstName;
             this.lastName = lastName;
             this.email = email;
@@ -44,6 +57,8 @@ public class Models {
             this.avatarPath = avatarPath;
             this.avatarColor = avatarColor;
             this.verified = verified;
+            this.twoFactorEnabled = twoFactorEnabled;
+            this.hidePhone = hidePhone;
         }
 
         public String getFullName() {
@@ -63,7 +78,7 @@ public class Models {
     }
 
     public static class Contact {
-        public String id; // email
+        public String id; // email or "group:<id>"
         public String firstName;
         public String lastName;
         public String mainPhone;
@@ -77,6 +92,9 @@ public class Models {
         public boolean typing;
         public boolean notificationsEnabled;
         public boolean blocked;
+        public boolean hidePhone;
+        public boolean isGroup;
+        public List<String> groupMembers = new ArrayList<>();
         public int groupsInCommon;
         public Color avatarColor;
 
@@ -97,8 +115,23 @@ public class Models {
             this.typing = false;
             this.notificationsEnabled = true;
             this.blocked = false;
+            this.hidePhone = false;
+            this.isGroup = false;
             this.groupsInCommon = groupsInCommon;
             this.avatarColor = avatarColor;
+        }
+
+        public static Contact group(String groupId, String name, List<String> members) {
+            Contact g = new Contact("group:" + groupId, name, "", "", "", "", "Group Chat",
+                members.size() + " members", "", members.size() + " members", true, 0, Color.web("#6415D5"));
+            g.isGroup = true;
+            g.groupMembers.addAll(members);
+            return g;
+        }
+
+        public String getVisiblePhone() {
+            if (hidePhone || mainPhone == null || mainPhone.isBlank()) return "Hidden";
+            return mainPhone;
         }
 
         public String getFullName() {
@@ -118,26 +151,38 @@ public class Models {
     }
 
     public static class Message {
+        public String msgId;
+        public String senderName;
         public String text;
         public long timestamp;
         public boolean outgoing;
-        public boolean read;
-        public String mediaType; // null, IMAGE, VIDEO, FILE
+        public DeliveryStatus status;
+        public boolean isPrivate;
+        public String mediaType; // null, IMAGE, VIDEO, AUDIO, DOC, FILE
         public String attachmentName;
         public String attachmentSize;
         public String attachmentPath;
         public Color attachmentThumbColor;
 
-        public Message(String text, long timestamp, boolean outgoing, boolean read) {
+        public Message(String text, long timestamp, boolean outgoing, DeliveryStatus status) {
+            this.msgId = UUID.randomUUID().toString().substring(0, 12);
             this.text = text;
             this.timestamp = timestamp;
             this.outgoing = outgoing;
-            this.read = read;
+            this.status = status;
         }
 
-        public static Message media(String mediaType, String fileName, String fileSize, String filePath,
-                                    long timestamp, boolean outgoing, Color thumbColor) {
-            Message m = new Message("", timestamp, outgoing, true);
+        public Message(String msgId, String text, long timestamp, boolean outgoing, DeliveryStatus status) {
+            this.msgId = (msgId == null || msgId.isBlank()) ? UUID.randomUUID().toString().substring(0, 12) : msgId;
+            this.text = text;
+            this.timestamp = timestamp;
+            this.outgoing = outgoing;
+            this.status = status;
+        }
+
+        public static Message media(String msgId, String mediaType, String fileName, String fileSize, String filePath,
+                                    long timestamp, boolean outgoing, DeliveryStatus status, Color thumbColor) {
+            Message m = new Message(msgId, "", timestamp, outgoing, status);
             m.mediaType = mediaType;
             m.attachmentName = fileName;
             m.attachmentSize = fileSize;
@@ -151,6 +196,8 @@ public class Models {
         public Contact contact;
         public List<Message> messages = new ArrayList<>();
         public int unreadCount;
+        public boolean privateMode;
+        public String pinnedPreview;
 
         public ChatThread(Contact contact, int unreadCount, List<Message> initialMessages) {
             this.contact = contact;
@@ -160,10 +207,11 @@ public class Models {
 
         public String getLastMessagePreview() {
             if (contact.typing) return "typing...";
+            if (privateMode) return "\uD83D\uDD12 Private Chat";
             if (messages.isEmpty()) return "No messages yet";
             Message last = messages.get(messages.size() - 1);
             if (last.attachmentName != null) {
-                return "File \u2022 " + last.attachmentName;
+                return (last.mediaType != null ? last.mediaType : "File") + " \u2022 " + last.attachmentName;
             }
             return last.text;
         }

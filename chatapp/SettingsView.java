@@ -104,6 +104,8 @@ public class SettingsView extends BorderPane {
                 this::showNotificationsDetail),
             settingRow(Icons.settingsBadgeIcon(Icons.LOCK, Color.web("#6415D5")), "Privacy and Security", null,
                 this::showPrivacyDetail),
+            settingRow(Icons.settingsBadgeIcon(Icons.BLOCK, Color.web("#FF453A")), "Blocked Users", null,
+                this::showBlockedUsersDetail),
             settingRow(Icons.settingsBadgeIcon(Icons.STORAGE, Color.web("#27E85A")), "Data and Storage", null,
                 () -> showSimpleDetail("Data and Storage", "Auto-download media: Wi-Fi & Cellular")),
             settingRow(Icons.settingsBadgeIcon(Icons.BRUSH, Color.web("#6415D5")), "Appearance & Time Format", null,
@@ -238,19 +240,71 @@ public class SettingsView extends BorderPane {
         title.getStyleClass().add("header-title");
         title.setStyle("-fx-font-size: 20px;");
 
+        CheckBox twoFaToggle = new CheckBox("2-Step Verification (Email Code on Login)");
+        twoFaToggle.setSelected(currentUser.twoFactorEnabled);
+        twoFaToggle.getStyleClass().add("row-title");
+        twoFaToggle.setOnAction(e -> {
+            currentUser.twoFactorEnabled = twoFaToggle.isSelected();
+            CloudSession.updatePrivacy(currentUser.email, currentUser.twoFactorEnabled, currentUser.hidePhone);
+        });
+
+        CheckBox hidePhoneToggle = new CheckBox("Hide Phone Number from Other Users");
+        hidePhoneToggle.setSelected(currentUser.hidePhone);
+        hidePhoneToggle.getStyleClass().add("row-title");
+        hidePhoneToggle.setOnAction(e -> {
+            currentUser.hidePhone = hidePhoneToggle.isSelected();
+            CloudSession.updatePrivacy(currentUser.email, currentUser.twoFactorEnabled, currentUser.hidePhone);
+        });
+
         CheckBox lastSeen = new CheckBox("Share Last Seen & Online Status");
         lastSeen.setSelected(true);
         lastSeen.getStyleClass().add("row-title");
 
-        Label encNote = new Label("Passwords use salted PBKDF2-HMAC-SHA256 hashing and TLS email verification.");
-        encNote.getStyleClass().add("row-subtitle");
-        encNote.setWrapText(true);
-
-        VBox group = new VBox(12, lastSeen, encNote);
+        VBox group = new VBox(14, twoFaToggle, hidePhoneToggle, lastSeen);
         group.getStyleClass().add("card-group");
         group.setPadding(new Insets(16));
 
         card.getChildren().addAll(title, group);
+        setRightCard(card);
+    }
+
+    private void showBlockedUsersDetail() {
+        VBox card = new VBox(14);
+        card.setPadding(new Insets(24));
+        card.setMaxWidth(480);
+
+        Label title = new Label("Blocked Users");
+        title.getStyleClass().add("header-title");
+        title.setStyle("-fx-font-size: 20px;");
+
+        VBox listBox = new VBox(8);
+        listBox.getStyleClass().add("card-group");
+        listBox.setPadding(new Insets(12));
+
+        java.util.List<Models.Contact> blocked = CloudSession.loadBlocked(currentUser.email);
+        if (blocked.isEmpty()) {
+            Label empty = new Label("You have not blocked any users.");
+            empty.getStyleClass().add("row-subtitle");
+            listBox.getChildren().add(empty);
+        } else {
+            for (Models.Contact b : blocked) {
+                Label name = new Label(b.getFullName() + " (" + b.username + ")");
+                name.getStyleClass().add("row-title");
+                Region sp = new Region();
+                HBox.setHgrow(sp, Priority.ALWAYS);
+                Button unblockBtn = new Button("Unblock");
+                unblockBtn.getStyleClass().add("secondary-btn");
+                HBox row = new HBox(10, Icons.avatar(b.getInitials(), b.avatarColor, b.avatarPath, 34, false), name, sp, unblockBtn);
+                row.setAlignment(Pos.CENTER_LEFT);
+                unblockBtn.setOnAction(e -> {
+                    CloudSession.unblockUser(currentUser.email, b.id);
+                    showBlockedUsersDetail();
+                });
+                listBox.getChildren().add(row);
+            }
+        }
+
+        card.getChildren().addAll(title, listBox);
         setRightCard(card);
     }
 

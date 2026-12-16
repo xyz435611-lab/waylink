@@ -53,8 +53,13 @@ public class ChatApp extends Application {
         stage.setMinWidth(820);
         stage.setMinHeight(580);
 
-        DatabaseManager.init();
-        WaylinkSocketServer.startIfNotRunning();
+        // Warm up cloud connection in background
+        new Thread(() -> {
+            try {
+                CloudSession.ensureConnected();
+            } catch (Exception ignored) {
+            }
+        }).start();
 
         showWelcomeScreen();
         stage.show();
@@ -119,11 +124,12 @@ public class ChatApp extends Application {
     }
 
     private void showMainChatInterface() {
-        contacts = DatabaseManager.loadUserContacts(currentUser.email);
+        contacts = CloudSession.loadContacts(currentUser.email);
+        contacts.addAll(CloudSession.loadGroups(currentUser.email));
         chatThreads = new ArrayList<>();
         for (Models.Contact c : contacts) {
-            List<Models.Message> history = DatabaseManager.loadConversation(currentUser.email, c.id);
-            if (!history.isEmpty()) {
+            List<Models.Message> history = CloudSession.loadMessages(currentUser.email, c.id);
+            if (!history.isEmpty() || c.isGroup) {
                 chatThreads.add(new Models.ChatThread(c, 0, history));
             }
         }
@@ -143,12 +149,18 @@ public class ChatApp extends Application {
             contacts,
             contact -> {
                 switchTab(MenuTab.CHAT);
-                chatView.openChatWithContact(contact);
-            }
+                chatView.openChatWithContact(contact, false);
+            },
+            contact -> {
+                switchTab(MenuTab.CHAT);
+                chatView.openChatWithContact(contact, true);
+            },
+            contact -> chatView.openSharedMediaDialog(contact)
         );
 
         chatView = new ChatView(
             currentUser.email,
+            currentUser.getFullName(),
             chatThreads,
             contacts,
             contact -> {
@@ -206,18 +218,24 @@ public class ChatApp extends Application {
 
     private void connectWebSocket() {
         try {
-            socketClient = new WaylinkSocketClient(
-                "ws://127.0.0.1:" + WaylinkSocketServer.PORT,
-                currentUser.email,
+            socketClient = CloudSession.ensureConnected();
+            socketClient.setHandlers(
                 this::handleOnlineUsersUpdate,
-                (fromEmail, timestamp, text) -> chatView.receiveDirectMessage(fromEmail, timestamp, text),
+                (fromEmail, msgId, timestamp, text, isPrivate) ->
+                    chatView.receiveDirectMessage(fromEmail, msgId, timestamp, text, isPrivate),
+                (groupId, fromEmail, fromName, msgId, timestamp, text) ->
+                    chatView.receiveGroupMessage(groupId, fromEmail, fromName, msgId, timestamp, text),
+                (fromUser, msgId, status) -> chatView.updateMessageStatus(fromUser, msgId, status),
+                (fromUser, msgId) -> chatView.handlePrivateSeen(fromUser, msgId),
+                (chatKey, preview) -> chatView.handleRemotePin(chatKey, preview),
                 (fromEmail, isTyping) -> chatView.handleTyping(fromEmail, isTyping),
-                (fromEmail, timestamp, mediaType, fileName, fileSize, savedPath) ->
-                    chatView.receiveMediaMessage(fromEmail, timestamp, mediaType, fileName, fileSize, savedPath),
+                (chatKey, fromEmail, msgId, timestamp, mediaType, fileName, fileSize, savedPath) ->
+                    chatView.receiveMediaMessage(chatKey, fromEmail, msgId, timestamp, mediaType, fileName, fileSize, savedPath),
                 this::handleRemoteProfileUpdate,
                 () -> primaryStage.setTitle("waylink \u2014 " + currentUser.username + " (Online)")
             );
-            socketClient.connect();
+            socketClient.authenticateSession(currentUser.email);
+            primaryStage.setTitle("waylink \u2014 " + currentUser.username + " (Online)");
             chatView.setSocketClient(socketClient);
         } catch (Exception e) {
             System.err.println("[waylink-ws] Could not connect client: " + e.getMessage());
@@ -243,13 +261,8 @@ public class ChatApp extends Application {
     }
 
     private void disconnectSocket() {
-        if (socketClient != null) {
-            try {
-                socketClient.close();
-            } catch (Exception ignored) {
-            }
-            socketClient = null;
-        }
+        CloudSession.close();
+        socketClient = null;
     }
 
     private void handleOnlineUsersUpdate(Set<String> onlineEmails) {

@@ -1,5 +1,6 @@
 package chatapp;
 
+import javafx.application.Platform;
 import javafx.geometry.Insets;
 import javafx.geometry.Pos;
 import javafx.scene.Node;
@@ -64,20 +65,32 @@ public class LoginView extends StackPane {
                 errorLabel.setManaged(true);
                 return;
             }
-            try {
-                Models.UserProfile user = DatabaseManager.authenticate(email, pass);
-                errorLabel.setVisible(false);
-                errorLabel.setManaged(false);
-                if (!user.verified) {
-                    onNeedsVerification.accept(user);
-                } else {
-                    onLoginSuccess.accept(user);
+            loginBtn.setDisable(true);
+            loginBtn.setText("Signing in...");
+            errorLabel.setVisible(false);
+            errorLabel.setManaged(false);
+            new Thread(() -> {
+                try {
+                    CloudSession.LoginResult res = CloudSession.login(email, pass);
+                    Platform.runLater(() -> {
+                        loginBtn.setDisable(false);
+                        loginBtn.setText("Sign In");
+                        if (res.needsVerification()) {
+                            onNeedsVerification.accept(res.user());
+                        } else {
+                            onLoginSuccess.accept(res.user());
+                        }
+                    });
+                } catch (Exception ex) {
+                    Platform.runLater(() -> {
+                        loginBtn.setDisable(false);
+                        loginBtn.setText("Sign In");
+                        errorLabel.setText("Username or Password invalid");
+                        errorLabel.setVisible(true);
+                        errorLabel.setManaged(true);
+                    });
                 }
-            } catch (IllegalArgumentException ex) {
-                errorLabel.setText(ex.getMessage());
-                errorLabel.setVisible(true);
-                errorLabel.setManaged(true);
-            }
+            }).start();
         };
 
         loginBtn.setOnAction(e -> submit.run());

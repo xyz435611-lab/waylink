@@ -52,7 +52,7 @@ public class ProfileView extends BorderPane {
             File f = fc.showOpenDialog(getScene() != null ? getScene().getWindow() : null);
             if (f != null) {
                 user.avatarPath = f.getAbsolutePath();
-                DatabaseManager.updateUserProfile(user);
+                CloudSession.updateProfile(user);
                 if (onProfileUpdated != null) onProfileUpdated.accept(user);
                 hero.getChildren().set(0, Icons.avatar(user.getInitials(), user.avatarColor, user.avatarPath, 82, true));
             }
@@ -112,7 +112,7 @@ public class ProfileView extends BorderPane {
             user.username = usernameField.getText().trim();
             user.country = countryBox.getValue() == null ? "" : countryBox.getValue().trim();
             user.bio = bioField.getText().trim();
-            DatabaseManager.updateUserProfile(user);
+            CloudSession.updateProfile(user);
             if (onProfileUpdated != null) onProfileUpdated.accept(user);
             fullName.setText(user.getFullName());
             status.setText("online \u2022 " + user.username);

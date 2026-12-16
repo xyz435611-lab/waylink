@@ -50,22 +50,35 @@ public class VerifyEmailView extends StackPane {
                 statusLbl.setManaged(true);
                 return;
             }
-            try {
-                if (DatabaseManager.verifyEmailCode(user.email, code)) {
-                    user.verified = true;
-                    onVerified.accept(user);
-                } else {
-                    statusLbl.setText("Invalid or expired verification code.");
-                    statusLbl.setStyle("-fx-text-fill: #FF453A; -fx-font-size: 12px;");
-                    statusLbl.setVisible(true);
-                    statusLbl.setManaged(true);
+            verifyBtn.setDisable(true);
+            verifyBtn.setText("Verifying...");
+            new Thread(() -> {
+                try {
+                    boolean ok = CloudSession.verifyCode(user.email, code);
+                    Platform.runLater(() -> {
+                        verifyBtn.setDisable(false);
+                        verifyBtn.setText("Verify & Enter Waylink");
+                        if (ok) {
+                            user.verified = true;
+                            onVerified.accept(user);
+                        } else {
+                            statusLbl.setText("Invalid or expired verification code.");
+                            statusLbl.setStyle("-fx-text-fill: #FF453A; -fx-font-size: 12px;");
+                            statusLbl.setVisible(true);
+                            statusLbl.setManaged(true);
+                        }
+                    });
+                } catch (Exception ex) {
+                    Platform.runLater(() -> {
+                        verifyBtn.setDisable(false);
+                        verifyBtn.setText("Verify & Enter Waylink");
+                        statusLbl.setText(ex.getMessage());
+                        statusLbl.setStyle("-fx-text-fill: #FF453A; -fx-font-size: 12px;");
+                        statusLbl.setVisible(true);
+                        statusLbl.setManaged(true);
+                    });
                 }
-            } catch (Exception ex) {
-                statusLbl.setText("Verification error: " + ex.getMessage());
-                statusLbl.setStyle("-fx-text-fill: #FF453A; -fx-font-size: 12px;");
-                statusLbl.setVisible(true);
-                statusLbl.setManaged(true);
-            }
+            }).start();
         });
 
         Button resendBtn = new Button("Resend Verification Code");
@@ -75,7 +88,7 @@ public class VerifyEmailView extends StackPane {
             resendBtn.setDisable(true);
             new Thread(() -> {
                 try {
-                    DatabaseManager.resendVerificationCode(user.email);
+                    CloudSession.resendCode(user.email);
                     Platform.runLater(() -> {
                         resendBtn.setDisable(false);
                         statusLbl.setText("A new verification code was sent to " + user.email);

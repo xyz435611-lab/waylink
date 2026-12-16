@@ -6,3 +6,4 @@ pgdata/
 *.tmp
 *.log
 .vscode/
+*.txt

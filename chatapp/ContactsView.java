@@ -16,16 +16,23 @@ public class ContactsView extends BorderPane {
     private final String currentUserEmail;
     private final List<Models.Contact> contacts;
     private final Consumer<Models.Contact> onSendMessage;
+    private final Consumer<Models.Contact> onStartSecretChat;
+    private final Consumer<Models.Contact> onOpenSharedMedia;
 
     private final VBox contactListBox = new VBox();
     private final TextField searchField = new TextField();
     private final StackPane rightPane = new StackPane();
     private Models.Contact selectedContact;
 
-    public ContactsView(String currentUserEmail, List<Models.Contact> contacts, Consumer<Models.Contact> onSendMessage) {
+    public ContactsView(String currentUserEmail, List<Models.Contact> contacts,
+                        Consumer<Models.Contact> onSendMessage,
+                        Consumer<Models.Contact> onStartSecretChat,
+                        Consumer<Models.Contact> onOpenSharedMedia) {
         this.currentUserEmail = currentUserEmail;
         this.contacts = contacts;
         this.onSendMessage = onSendMessage;
+        this.onStartSecretChat = onStartSecretChat;
+        this.onOpenSharedMedia = onOpenSharedMedia;
 
         setLeft(buildSidebar());
         setCenter(rightPane);
@@ -107,7 +114,7 @@ public class ContactsView extends BorderPane {
         dialog.setContentText("Email or @username:");
         Optional<String> res = dialog.showAndWait();
         res.ifPresent(query -> {
-            Models.Contact found = DatabaseManager.findRegisteredUser(query.trim(), currentUserEmail);
+            Models.Contact found = CloudSession.findUser(query.trim(), currentUserEmail);
             if (found == null) {
                 Alert a = new Alert(Alert.AlertType.WARNING, "No verified Waylink user found for \"" + query + "\".", ButtonType.OK);
                 a.setHeaderText(null);
@@ -117,7 +124,7 @@ public class ContactsView extends BorderPane {
             boolean exists = contacts.stream().anyMatch(c -> c.id.equalsIgnoreCase(found.id));
             if (!exists) {
                 contacts.add(found);
-                DatabaseManager.addContactForUser(currentUserEmail, found.id);
+                CloudSession.addContact(currentUserEmail, found.id);
             }
             showContactInfo(found);
         });
@@ -210,7 +217,7 @@ public class ContactsView extends BorderPane {
 
         VBox detailsCard = new VBox(
             topProfile,
-            detailField("main", c.mainPhone, "#27E85A"),
+            detailField("Contact", c.getVisiblePhone(), "#27E85A"),
             detailField("country", c.country, "#6415D5"),
             detailField("bio", c.bio, null),
             detailField("username", c.username, "#27E85A")
@@ -219,12 +226,13 @@ public class ContactsView extends BorderPane {
 
         Button sendMsgBtn = actionLink("Send Message", () -> onSendMessage.accept(c));
         Button shareBtn = actionLink("Share Contact", () -> showToast("Shared contact " + c.getFullName()));
-        Button secretBtn = actionLink("Start Secret Chat", () -> onSendMessage.accept(c));
+        Button secretBtn = actionLink("Start Secret Chat", () -> onStartSecretChat.accept(c));
 
         VBox actionsCard = new VBox(sendMsgBtn, shareBtn, secretBtn);
         actionsCard.getStyleClass().add("card-group");
 
-        HBox mediaRow = navRow("Shared Media", "");
+        HBox mediaRow = navRow("Shared Media & Links", "");
+        mediaRow.setOnMouseClicked(e -> onOpenSharedMedia.accept(c));
         HBox notifRow = navRow("Notifications", c.notificationsEnabled ? "Enabled" : "Muted");
         notifRow.setOnMouseClicked(e -> {
             c.notificationsEnabled = !c.notificationsEnabled;
@@ -239,6 +247,8 @@ public class ContactsView extends BorderPane {
         blockBtn.setMaxWidth(Double.MAX_VALUE);
         blockBtn.setOnAction(e -> {
             c.blocked = !c.blocked;
+            if (c.blocked) CloudSession.blockUser(currentUserEmail, c.id);
+            else CloudSession.unblockUser(currentUserEmail, c.id);
             rightPane.getChildren().setAll(buildInfoView(c));
         });
         VBox blockCard = new VBox(blockBtn);
@@ -320,7 +330,7 @@ public class ContactsView extends BorderPane {
         deleteBtn.setMaxWidth(Double.MAX_VALUE);
         deleteBtn.setOnAction(e -> {
             contacts.remove(c);
-            DatabaseManager.removeContactForUser(currentUserEmail, c.id);
+            CloudSession.removeContact(currentUserEmail, c.id);
             selectedContact = contacts.isEmpty() ? null : contacts.get(0);
             refreshList();
             if (selectedContact != null) {

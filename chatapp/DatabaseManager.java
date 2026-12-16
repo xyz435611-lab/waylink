@@ -412,14 +412,15 @@ public class DatabaseManager {
                 String mediaType = rs.getString("media_type");
                 if (mediaType != null && !mediaType.isBlank()) {
                     msgs.add(Models.Message.media(
+                        null,
                         mediaType,
                         rs.getString("media_name"),
                         rs.getString("media_size"),
                         rs.getString("media_path"),
-                        epoch, outgoing, Color.web("#6415D5")
+                        epoch, outgoing, Models.DeliveryStatus.READ, Color.web("#6415D5")
                     ));
                 } else {
-                    msgs.add(new Models.Message(rs.getString("body"), epoch, outgoing, true));
+                    msgs.add(new Models.Message(rs.getString("body"), epoch, outgoing, Models.DeliveryStatus.READ));
                 }
             }
         } catch (SQLException e) {

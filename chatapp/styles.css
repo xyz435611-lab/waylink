@@ -97,8 +97,8 @@
 }
 
 .secondary-btn {
-    -fx-background-color: #22242E;
-    -fx-text-fill: #27E85A;
+    -fx-background-color: #EDE9FE;
+    -fx-text-fill: #6415D5;
     -fx-font-size: 13px;
     -fx-font-weight: bold;
     -fx-background-radius: 10;
@@ -107,7 +107,33 @@
 }
 
 .secondary-btn:hover {
+    -fx-background-color: #DDD6FE;
+}
+
+.app-root.dark-theme .secondary-btn {
+    -fx-background-color: #22242E;
+    -fx-text-fill: #27E85A;
+}
+
+.app-root.dark-theme .secondary-btn:hover {
     -fx-background-color: #2B2E3B;
+}
+
+.app-root .login-card {
+    -fx-background-color: -bg-primary;
+    -fx-border-color: -border-color;
+}
+
+.pinned-banner {
+    -fx-background-color: -bg-primary;
+    -fx-border-color: transparent transparent -border-color transparent;
+    -fx-border-width: 0 0 1 0;
+    -fx-padding: 8 14 8 14;
+}
+
+.private-banner {
+    -fx-background-color: #2D1854;
+    -fx-padding: 6 14 6 14;
 }
 
 /* ==================== SIDEBAR & TOP HEADERS ==================== */
