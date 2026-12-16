@@ -194,7 +194,23 @@ public class WaylinkCloudServer extends WebSocketServer {
                             sendErr(conn, reqId, "Incorrect email or password.");
                             return;
                         }
-                        sendOk(conn, reqId, serializeUser(rs));
+                        boolean verified = rs.getBoolean("verified");
+                        String username = rs.getString("username");
+                        String serialized = serializeUser(rs);
+                        if (!verified) {
+                            String code = SecurityUtil.generateVerificationCode();
+                            String codeHash = SecurityUtil.hashToken(code);
+                            Timestamp exp = Timestamp.from(Instant.now().plusSeconds(600));
+                            try (PreparedStatement upd = c.prepareStatement(
+                                "UPDATE users SET verification_code_hash = ?, verification_expires_at = ? WHERE email = ?")) {
+                                upd.setString(1, codeHash);
+                                upd.setTimestamp(2, exp);
+                                upd.setString(3, email);
+                                upd.executeUpdate();
+                            }
+                            EmailService.sendVerificationEmail(email, username, code);
+                        }
+                        sendOk(conn, reqId, serialized);
                     }
                 }
                 case "REGISTER" -> {
@@ -219,13 +235,21 @@ public class WaylinkCloudServer extends WebSocketServer {
                     String passHash = SecurityUtil.hashPassword(pass);
 
                     try (Connection c = getConn()) {
-                        try (PreparedStatement chk = c.prepareStatement("SELECT email FROM users WHERE email = ? OR username = ?")) {
+                        try (PreparedStatement chk = c.prepareStatement(
+                            "SELECT email FROM users WHERE (email = ? OR username = ?) AND verified = TRUE")) {
                             chk.setString(1, email);
                             chk.setString(2, username);
                             if (chk.executeQuery().next()) {
                                 sendErr(conn, reqId, "Email or username is already registered.");
                                 return;
                             }
+                        }
+                        // Clean up any incomplete/unverified sign-up attempt for this email or username
+                        try (PreparedStatement del = c.prepareStatement(
+                            "DELETE FROM users WHERE (email = ? OR username = ?) AND verified = FALSE")) {
+                            del.setString(1, email);
+                            del.setString(2, username);
+                            del.executeUpdate();
                         }
                         String first = username.replace("@", "");
                         if (!first.isEmpty()) first = Character.toUpperCase(first.charAt(0)) + first.substring(1);
