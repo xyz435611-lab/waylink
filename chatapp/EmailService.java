@@ -4,14 +4,26 @@ import jakarta.mail.*;
 import jakarta.mail.internet.InternetAddress;
 import jakarta.mail.internet.MimeMessage;
 
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.time.Duration;
 import java.util.Properties;
 
 public class EmailService {
 
     public static boolean isConfigured() {
+        String webhook = getWebhookUrl();
+        if (webhook != null && !webhook.isBlank()) return true;
         String user = getSmtpUser();
         String pass = getSmtpPass();
         return user != null && !user.isBlank() && pass != null && !pass.isBlank();
+    }
+
+    private static String getWebhookUrl() {
+        String v = System.getProperty("waylink.email.webhook");
+        return (v != null && !v.isBlank()) ? v : System.getenv("WAYLINK_EMAIL_WEBHOOK");
     }
 
     private static String getSmtpUser() {
@@ -25,35 +37,7 @@ public class EmailService {
     }
 
     public static void sendVerificationEmail(String recipientEmail, String username, String code) throws Exception {
-        String smtpUser = getSmtpUser();
-        String smtpPass = getSmtpPass();
-        if (smtpUser == null || smtpUser.isBlank() || smtpPass == null || smtpPass.isBlank()) {
-            throw new IllegalStateException(
-                "Email server not configured. Set WAYLINK_SMTP_USER and WAYLINK_SMTP_PASS (Gmail App Password) to send verification emails."
-            );
-        }
-
-        Properties props = new Properties();
-        props.put("mail.smtp.auth", "true");
-        props.put("mail.smtp.starttls.enable", "true");
-        props.put("mail.smtp.starttls.required", "true");
-        props.put("mail.smtp.host", "smtp.gmail.com");
-        props.put("mail.smtp.port", "587");
-        props.put("mail.smtp.ssl.protocols", "TLSv1.2 TLSv1.3");
-        props.put("mail.smtp.ssl.trust", "smtp.gmail.com");
-
-        Session session = Session.getInstance(props, new Authenticator() {
-            @Override
-            protected PasswordAuthentication getPasswordAuthentication() {
-                return new PasswordAuthentication(smtpUser, smtpPass);
-            }
-        });
-
-        Message message = new MimeMessage(session);
-        message.setFrom(new InternetAddress(smtpUser, "Waylink Security"));
-        message.setRecipients(Message.RecipientType.TO, InternetAddress.parse(recipientEmail));
-        message.setSubject("Waylink Verification Code: " + code);
-
+        String subject = "Waylink Verification Code: " + code;
         String html = """
             <div style="font-family:Segoe UI,Arial,sans-serif;background:#121318;color:#F5F5F7;padding:28px;border-radius:12px;max-width:480px;">
               <h2 style="margin:0 0 8px 0;">way<span style="color:#27E85A;">link</span></h2>
@@ -67,12 +51,84 @@ public class EmailService {
             </div>
             """.formatted(escapeHtml(username), code);
 
+        // 1. Prefer HTTPS Webhook (works on Render/Koyeb/Fly.io where SMTP ports are blocked)
+        String webhook = getWebhookUrl();
+        if (webhook != null && !webhook.isBlank()) {
+            sendViaWebhook(webhook.trim(), recipientEmail, subject, html);
+            return;
+        }
+
+        // 2. Fallback to Gmail SMTP (with 10s timeouts so it never hangs)
+        String smtpUser = getSmtpUser();
+        String smtpPass = getSmtpPass();
+        if (smtpUser == null || smtpUser.isBlank() || smtpPass == null || smtpPass.isBlank()) {
+            throw new IllegalStateException(
+                "Email service not configured. Set WAYLINK_EMAIL_WEBHOOK (recommended for cloud) or WAYLINK_SMTP_USER/PASS."
+            );
+        }
+
+        Properties props = new Properties();
+        props.put("mail.smtp.auth", "true");
+        props.put("mail.smtp.starttls.enable", "true");
+        props.put("mail.smtp.starttls.required", "true");
+        props.put("mail.smtp.host", "smtp.gmail.com");
+        props.put("mail.smtp.port", "587");
+        props.put("mail.smtp.ssl.protocols", "TLSv1.2 TLSv1.3");
+        props.put("mail.smtp.ssl.trust", "smtp.gmail.com");
+        props.put("mail.smtp.connectiontimeout", "10000");
+        props.put("mail.smtp.timeout", "10000");
+        props.put("mail.smtp.writetimeout", "10000");
+
+        Session session = Session.getInstance(props, new Authenticator() {
+            @Override
+            protected PasswordAuthentication getPasswordAuthentication() {
+                return new PasswordAuthentication(smtpUser, smtpPass);
+            }
+        });
+
+        Message message = new MimeMessage(session);
+        message.setFrom(new InternetAddress(smtpUser, "Waylink Security"));
+        message.setRecipients(Message.RecipientType.TO, InternetAddress.parse(recipientEmail));
+        message.setSubject(subject);
         message.setContent(html, "text/html; charset=utf-8");
         Transport.send(message);
+    }
+
+    private static void sendViaWebhook(String webhookUrl, String to, String subject, String html) throws Exception {
+        String json = "{"
+            + "\"to\":\"" + escapeJson(to) + "\","
+            + "\"subject\":\"" + escapeJson(subject) + "\","
+            + "\"html\":\"" + escapeJson(html) + "\""
+            + "}";
+
+        HttpClient http = HttpClient.newBuilder()
+            .followRedirects(HttpClient.Redirect.ALWAYS)
+            .connectTimeout(Duration.ofSeconds(15))
+            .build();
+
+        HttpRequest req = HttpRequest.newBuilder()
+            .uri(URI.create(webhookUrl))
+            .timeout(Duration.ofSeconds(20))
+            .header("Content-Type", "application/json")
+            .POST(HttpRequest.BodyPublishers.ofString(json))
+            .build();
+
+        HttpResponse<String> resp = http.send(req, HttpResponse.BodyHandlers.ofString());
+        if (resp.statusCode() < 200 || resp.statusCode() >= 300) {
+            throw new IllegalStateException("Email webhook failed (HTTP " + resp.statusCode() + ")");
+        }
     }
 
     private static String escapeHtml(String s) {
         if (s == null) return "";
         return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;");
+    }
+
+    private static String escapeJson(String s) {
+        if (s == null) return "";
+        return s.replace("\\", "\\\\")
+                .replace("\"", "\\\"")
+                .replace("\n", "\\n")
+                .replace("\r", "\\r");
     }
 }

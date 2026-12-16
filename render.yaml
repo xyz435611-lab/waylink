@@ -12,6 +12,8 @@ services:
         sync: false
       - key: WAYLINK_SMTP_PASS
         sync: false
+      - key: WAYLINK_EMAIL_WEBHOOK
+        sync: false
 
 databases:
   - name: waylink-db
