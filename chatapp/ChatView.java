@@ -50,6 +50,7 @@ public class ChatView extends BorderPane {
     private VBox activeMessagesBox;
     private ScrollPane activeMsgScroll;
     private Label activeStatusLbl;
+    private final Map<String, Node> bubbleNodeByMsgId = new HashMap<>();
     private boolean showingNewChatPicker = false;
     private boolean use24HourFormat = false;
 
@@ -289,7 +290,11 @@ public class ChatView extends BorderPane {
                     new Label(m.attachmentName + " (" + m.attachmentSize + ")"));
                 item.setAlignment(Pos.CENTER_LEFT);
                 item.setStyle("-fx-cursor: hand; -fx-padding: 6;");
-                item.setOnMouseClicked(e -> openExternalFile(m.attachmentPath));
+                item.setOnMouseClicked(e -> {
+                    dlg.close();
+                    openChatWithContact(contact, thread.privateMode);
+                    Platform.runLater(() -> scrollToMessage(m.msgId));
+                });
                 mediaList.getChildren().add(item);
             }
             if (m.text != null) {
@@ -297,7 +302,11 @@ public class ChatView extends BorderPane {
                 while (mat.find()) {
                     String url = mat.group(1);
                     Hyperlink hl = new Hyperlink(url);
-                    hl.setOnAction(e -> openUrl(url));
+                    hl.setOnAction(e -> {
+                        dlg.close();
+                        openChatWithContact(contact, thread.privateMode);
+                        Platform.runLater(() -> scrollToMessage(m.msgId));
+                    });
                     linkList.getChildren().add(hl);
                 }
             }
@@ -693,6 +702,7 @@ public class ChatView extends BorderPane {
             Button unpinBtn = new Button("\u2715");
             unpinBtn.getStyleClass().add("icon-btn");
             unpinBtn.setOnAction(e -> {
+                thread.pinnedMsgId = null;
                 thread.pinnedPreview = null;
                 if (socketClient != null) socketClient.sendPin(currentUserEmail, thread.contact.id, "");
                 rightPane.getChildren().setAll(buildConversationPane(thread));
@@ -700,9 +710,14 @@ public class ChatView extends BorderPane {
             HBox pinBar = new HBox(8, Icons.svg(Icons.PIN, 15, Color.web("#27E85A")), pinLbl, psp, unpinBtn);
             pinBar.getStyleClass().add("pinned-banner");
             pinBar.setAlignment(Pos.CENTER_LEFT);
+            pinBar.setStyle("-fx-cursor: hand;");
+            pinBar.setOnMouseClicked(e -> {
+                if (thread.pinnedMsgId != null) scrollToMessage(thread.pinnedMsgId);
+            });
             topStack.getChildren().add(pinBar);
         }
 
+        bubbleNodeByMsgId.clear();
         VBox messagesBox = new VBox(8);
         messagesBox.setPadding(new Insets(14, 16, 14, 16));
         for (Models.Message msg : thread.messages) {
@@ -1029,9 +1044,46 @@ public class ChatView extends BorderPane {
         }
 
         if (msg.text != null && !msg.text.isEmpty()) {
-            Label body = new Label(msg.text);
-            body.getStyleClass().add("bubble-text");
+            TextArea body = new TextArea(msg.text);
+            body.getStyleClass().add("bubble-selectable");
+            body.setEditable(false);
             body.setWrapText(true);
+
+            // Auto-size read-only TextArea so it fits cleanly inside the bubble without scrollbars
+            javafx.scene.text.Text measurer = new javafx.scene.text.Text(msg.text);
+            measurer.setFont(javafx.scene.text.Font.font("Segoe UI", 14));
+            double textW = Math.min(330, Math.max(40, measurer.getLayoutBounds().getWidth() + 14));
+            measurer.setWrappingWidth(textW - 8);
+            double textH = Math.max(22, measurer.getLayoutBounds().getHeight() + 6);
+            body.setPrefWidth(textW);
+            body.setMinWidth(textW);
+            body.setMaxWidth(336);
+            body.setPrefHeight(textH);
+            body.setMinHeight(textH);
+            body.setMaxHeight(textH + 4);
+
+            ContextMenu textCtx = new ContextMenu();
+            MenuItem tCopy = new MenuItem("Copy");
+            tCopy.setOnAction(e -> {
+                String sel = body.getSelectedText();
+                ClipboardContent cc = new ClipboardContent();
+                cc.putString((sel != null && !sel.isEmpty()) ? sel : msg.text);
+                Clipboard.getSystemClipboard().setContent(cc);
+            });
+            MenuItem tAll = new MenuItem("Select All");
+            tAll.setOnAction(e -> body.selectAll());
+            MenuItem tFwd = new MenuItem("Forward Message");
+            tFwd.setOnAction(e -> promptForwardMessage(msg));
+            MenuItem tPin = new MenuItem("Pin Message");
+            tPin.setOnAction(e -> {
+                thread.pinnedMsgId = msg.msgId;
+                thread.pinnedPreview = msg.text;
+                if (socketClient != null) socketClient.sendPin(currentUserEmail, thread.contact.id, msg.text);
+                rightPane.getChildren().setAll(buildConversationPane(thread));
+            });
+            textCtx.getItems().addAll(tCopy, tAll, new SeparatorMenuItem(), tFwd, tPin);
+            body.setContextMenu(textCtx);
+
             bubble.getChildren().add(body);
         }
 
@@ -1067,6 +1119,7 @@ public class ChatView extends BorderPane {
         MenuItem pinItem = new MenuItem("Pin Message");
         pinItem.setOnAction(e -> {
             String preview = (msg.text != null && !msg.text.isEmpty()) ? msg.text : msg.attachmentName;
+            thread.pinnedMsgId = msg.msgId;
             thread.pinnedPreview = preview;
             if (socketClient != null) socketClient.sendPin(currentUserEmail, thread.contact.id, preview);
             rightPane.getChildren().setAll(buildConversationPane(thread));
@@ -1076,7 +1129,33 @@ public class ChatView extends BorderPane {
 
         HBox row = new HBox(bubble);
         row.setAlignment(msg.outgoing ? Pos.CENTER_RIGHT : Pos.CENTER_LEFT);
+        if (msg.msgId != null) {
+            bubbleNodeByMsgId.put(msg.msgId, row);
+        }
         return row;
+    }
+
+    private void scrollToMessage(String msgId) {
+        if (msgId == null || activeMsgScroll == null || activeMessagesBox == null) return;
+        Node row = bubbleNodeByMsgId.get(msgId);
+        if (row == null) return;
+
+        activeMessagesBox.layout();
+        double contentH = activeMessagesBox.getBoundsInLocal().getHeight();
+        double viewportH = activeMsgScroll.getViewportBounds().getHeight();
+        double maxScroll = Math.max(1.0, contentH - viewportH);
+        double targetY = Math.max(0.0, row.getBoundsInParent().getMinY() - 24);
+        activeMsgScroll.setVvalue(Math.min(1.0, targetY / maxScroll));
+
+        if (row instanceof HBox hbox && !hbox.getChildren().isEmpty()) {
+            Node bubble = hbox.getChildren().get(0);
+            if (!bubble.getStyleClass().contains("bubble-highlighted")) {
+                bubble.getStyleClass().add("bubble-highlighted");
+            }
+            PauseTransition flash = new PauseTransition(Duration.seconds(1.8));
+            flash.setOnFinished(e -> bubble.getStyleClass().remove("bubble-highlighted"));
+            flash.play();
+        }
     }
 
     private void promptForwardMessage(Models.Message msg) {

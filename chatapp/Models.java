@@ -197,6 +197,7 @@ public class Models {
         public List<Message> messages = new ArrayList<>();
         public int unreadCount;
         public boolean privateMode;
+        public String pinnedMsgId;
         public String pinnedPreview;
 
         public ChatThread(Contact contact, int unreadCount, List<Message> initialMessages) {

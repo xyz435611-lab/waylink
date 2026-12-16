@@ -263,6 +263,34 @@
     -fx-text-fill: -text-primary;
 }
 
+.bubble-selectable {
+    -fx-background-color: transparent;
+    -fx-text-fill: -text-primary;
+    -fx-font-size: 14px;
+    -fx-padding: 0;
+    -fx-border-width: 0;
+    -fx-focus-color: transparent;
+    -fx-faint-focus-color: transparent;
+    -fx-highlight-fill: #6415D5;
+    -fx-highlight-text-fill: #FFFFFF;
+}
+
+.bubble-selectable .content {
+    -fx-background-color: transparent;
+    -fx-padding: 0;
+}
+
+.bubble-selectable .scroll-pane,
+.bubble-selectable .scroll-pane .viewport {
+    -fx-background-color: transparent;
+}
+
+.bubble-highlighted {
+    -fx-border-color: #27E85A;
+    -fx-border-width: 2;
+    -fx-border-radius: 14;
+}
+
 .bubble-time {
     -fx-font-size: 10px;
     -fx-text-fill: -text-secondary;
