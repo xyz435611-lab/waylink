@@ -102,7 +102,7 @@ public class EmailService {
             + "}";
 
         HttpClient http = HttpClient.newBuilder()
-            .followRedirects(HttpClient.Redirect.ALWAYS)
+            .followRedirects(HttpClient.Redirect.NEVER)
             .connectTimeout(Duration.ofSeconds(15))
             .build();
 
@@ -114,7 +114,7 @@ public class EmailService {
             .build();
 
         HttpResponse<String> resp = http.send(req, HttpResponse.BodyHandlers.ofString());
-        if (resp.statusCode() < 200 || resp.statusCode() >= 300) {
+        if (resp.statusCode() < 200 || resp.statusCode() >= 400) {
             throw new IllegalStateException("Email webhook failed (HTTP " + resp.statusCode() + ")");
         }
     }
