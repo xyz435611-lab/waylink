@@ -1,0 +1,356 @@
+.root {
+    -fx-font-family: "Segoe UI", "SF Pro Text", "Helvetica Neue", Arial, sans-serif;
+    -fx-background-color: #FFFFFF;
+}
+
+/* ==================== LIGHT THEME VARIABLES ==================== */
+.app-root {
+    -bg-primary: #FFFFFF;
+    -bg-secondary: #F4F4F5;
+    -bg-grouped: #EFEFF4;
+    -bg-chat: #E6EDF3;
+    -bg-bubble-in: #FFFFFF;
+    -bg-bubble-out: #E1FEC6;
+    -bg-hover: #F0F2F5;
+    -bg-selected: #E5F1FB;
+    -text-primary: #111111;
+    -text-secondary: #707579;
+    -border-color: #E4E4E7;
+    -accent-blue: #6415D5;
+    -accent-green: #27E85A;
+    -accent-red: #FF3B30;
+    -fx-background-color: -bg-primary;
+}
+
+/* ==================== DARK THEME (Waylink Default) ==================== */
+.app-root.dark-theme {
+    -bg-primary: #181920;
+    -bg-secondary: #121318;
+    -bg-grouped: #121318;
+    -bg-chat: #0E1015;
+    -bg-bubble-in: #1E2029;
+    -bg-bubble-out: #1B3B2B;
+    -bg-hover: #242632;
+    -bg-selected: #28233D;
+    -text-primary: #F5F5F7;
+    -text-secondary: #8E92A4;
+    -border-color: #262833;
+    -accent-blue: #27E85A;
+    -accent-green: #27E85A;
+    -accent-red: #FF453A;
+    -fx-background-color: -bg-primary;
+}
+
+/* ==================== LOGIN SCREEN (Waylink Dark Brand) ==================== */
+.login-bg {
+    -fx-background-color: radial-gradient(center 50% 35%, radius 75%, #23163B, #121318);
+}
+
+.login-card {
+    -fx-background-color: #181920;
+    -fx-background-radius: 18;
+    -fx-border-color: #2A2C38;
+    -fx-border-radius: 18;
+    -fx-effect: dropshadow(gaussian, rgba(0, 0, 0, 0.45), 28, 0, 0, 10);
+}
+
+.login-title {
+    -fx-font-size: 22px;
+    -fx-font-weight: bold;
+    -fx-text-fill: #F5F5F7;
+}
+
+.login-subtitle {
+    -fx-font-size: 13px;
+    -fx-text-fill: #9CA3AF;
+}
+
+.login-field {
+    -fx-background-color: #121318;
+    -fx-background-radius: 10;
+    -fx-border-color: #2C2F3D;
+    -fx-border-radius: 10;
+    -fx-padding: 11 14 11 14;
+    -fx-font-size: 14px;
+    -fx-text-fill: #F5F5F7;
+    -fx-prompt-text-fill: #6B7280;
+}
+
+.login-field:focused {
+    -fx-background-color: #121318;
+    -fx-border-color: #27E85A;
+    -fx-border-width: 1.5;
+}
+
+.primary-btn {
+    -fx-background-color: linear-gradient(to right, #6415D5, #27E85A);
+    -fx-text-fill: #FFFFFF;
+    -fx-font-size: 14px;
+    -fx-font-weight: bold;
+    -fx-background-radius: 10;
+    -fx-padding: 11 18 11 18;
+    -fx-cursor: hand;
+}
+
+.primary-btn:hover {
+    -fx-opacity: 0.9;
+}
+
+.secondary-btn {
+    -fx-background-color: #22242E;
+    -fx-text-fill: #27E85A;
+    -fx-font-size: 13px;
+    -fx-font-weight: bold;
+    -fx-background-radius: 10;
+    -fx-padding: 8 14 8 14;
+    -fx-cursor: hand;
+}
+
+.secondary-btn:hover {
+    -fx-background-color: #2B2E3B;
+}
+
+/* ==================== SIDEBAR & TOP HEADERS ==================== */
+.sidebar {
+    -fx-background-color: -bg-primary;
+    -fx-border-color: transparent -border-color transparent transparent;
+    -fx-border-width: 0 1 0 0;
+}
+
+.header-bar {
+    -fx-background-color: -bg-primary;
+    -fx-border-color: transparent transparent -border-color transparent;
+    -fx-border-width: 0 0 1 0;
+    -fx-padding: 12 16 12 16;
+}
+
+.header-title {
+    -fx-font-size: 17px;
+    -fx-font-weight: bold;
+    -fx-text-fill: -text-primary;
+}
+
+.header-subtitle {
+    -fx-font-size: 12px;
+    -fx-text-fill: -text-secondary;
+}
+
+.link-btn {
+    -fx-background-color: transparent;
+    -fx-text-fill: -accent-blue;
+    -fx-font-size: 14px;
+    -fx-cursor: hand;
+    -fx-padding: 4 6 4 6;
+}
+
+.link-btn:hover {
+    -fx-opacity: 0.75;
+}
+
+.danger-btn {
+    -fx-background-color: transparent;
+    -fx-text-fill: -accent-red;
+    -fx-font-size: 14px;
+    -fx-cursor: hand;
+    -fx-padding: 10 16 10 16;
+    -fx-alignment: CENTER_LEFT;
+}
+
+.search-box {
+    -fx-background-color: -bg-secondary;
+    -fx-background-radius: 10;
+    -fx-padding: 6 12 6 12;
+}
+
+.search-input {
+    -fx-background-color: transparent;
+    -fx-text-fill: -text-primary;
+    -fx-prompt-text-fill: -text-secondary;
+    -fx-font-size: 13px;
+}
+
+/* ==================== CHAT & CONTACT LIST ITEMS ==================== */
+.list-row {
+    -fx-background-color: transparent;
+    -fx-padding: 10 14 10 14;
+    -fx-cursor: hand;
+}
+
+.list-row:hover {
+    -fx-background-color: -bg-hover;
+}
+
+.list-row-selected {
+    -fx-background-color: -bg-selected;
+    -fx-padding: 10 14 10 14;
+    -fx-cursor: hand;
+}
+
+.row-title {
+    -fx-font-size: 14px;
+    -fx-font-weight: bold;
+    -fx-text-fill: -text-primary;
+}
+
+.row-subtitle {
+    -fx-font-size: 13px;
+    -fx-text-fill: -text-secondary;
+}
+
+.row-time {
+    -fx-font-size: 11px;
+    -fx-text-fill: -text-secondary;
+}
+
+.unread-badge {
+    -fx-background-color: #6415D5;
+    -fx-text-fill: #FFFFFF;
+    -fx-font-size: 11px;
+    -fx-font-weight: bold;
+    -fx-background-radius: 10;
+    -fx-padding: 1 6 1 6;
+    -fx-min-width: 20;
+    -fx-alignment: CENTER;
+}
+
+/* ==================== CHAT CONVERSATION ==================== */
+.chat-canvas {
+    -fx-background-color: -bg-chat;
+}
+
+.bubble-in {
+    -fx-background-color: -bg-bubble-in;
+    -fx-background-radius: 14 14 14 4;
+    -fx-padding: 8 12 8 12;
+    -fx-effect: dropshadow(gaussian, rgba(0,0,0,0.05), 4, 0, 0, 1);
+}
+
+.bubble-out {
+    -fx-background-color: -bg-bubble-out;
+    -fx-background-radius: 14 14 4 14;
+    -fx-padding: 8 12 8 12;
+    -fx-effect: dropshadow(gaussian, rgba(0,0,0,0.05), 4, 0, 0, 1);
+}
+
+.bubble-text {
+    -fx-font-size: 14px;
+    -fx-text-fill: -text-primary;
+}
+
+.bubble-time {
+    -fx-font-size: 10px;
+    -fx-text-fill: -text-secondary;
+}
+
+.bubble-time-out {
+    -fx-font-size: 10px;
+    -fx-text-fill: #4CAF50;
+}
+
+.reply-quote {
+    -fx-border-color: transparent transparent transparent -accent-blue;
+    -fx-border-width: 0 0 0 2.5;
+    -fx-padding: 2 0 2 8;
+}
+
+.composer-bar {
+    -fx-background-color: -bg-primary;
+    -fx-border-color: -border-color transparent transparent transparent;
+    -fx-border-width: 1 0 0 0;
+    -fx-padding: 8 12 8 12;
+}
+
+.composer-input-wrap {
+    -fx-background-color: -bg-secondary;
+    -fx-background-radius: 20;
+    -fx-border-color: -border-color;
+    -fx-border-radius: 20;
+    -fx-padding: 4 10 4 14;
+}
+
+.composer-input {
+    -fx-background-color: transparent;
+    -fx-text-fill: -text-primary;
+    -fx-prompt-text-fill: -text-secondary;
+    -fx-font-size: 14px;
+}
+
+.icon-btn {
+    -fx-background-color: transparent;
+    -fx-background-radius: 18;
+    -fx-padding: 6;
+    -fx-cursor: hand;
+}
+
+.icon-btn:hover {
+    -fx-background-color: -bg-hover;
+}
+
+/* ==================== GROUPED CARDS (Settings / Info / Profile) ==================== */
+.grouped-bg {
+    -fx-background-color: -bg-grouped;
+}
+
+.card-group {
+    -fx-background-color: -bg-primary;
+    -fx-border-color: -border-color;
+    -fx-border-width: 1 0 1 0;
+}
+
+.card-row {
+    -fx-background-color: transparent;
+    -fx-padding: 10 16 10 16;
+    -fx-border-color: transparent transparent -border-color transparent;
+    -fx-border-width: 0 0 0.5 0;
+}
+
+.card-row-clickable {
+    -fx-background-color: transparent;
+    -fx-padding: 10 16 10 16;
+    -fx-border-color: transparent transparent -border-color transparent;
+    -fx-border-width: 0 0 0.5 0;
+    -fx-cursor: hand;
+}
+
+.card-row-clickable:hover {
+    -fx-background-color: -bg-hover;
+}
+
+/* ==================== BOTTOM 4-MENU NAV BAR ==================== */
+.bottom-nav {
+    -fx-background-color: -bg-primary;
+    -fx-border-color: -border-color transparent transparent transparent;
+    -fx-border-width: 1 0 0 0;
+    -fx-padding: 6 8 6 8;
+}
+
+.nav-tab {
+    -fx-background-color: transparent;
+    -fx-cursor: hand;
+    -fx-padding: 4 8 4 8;
+    -fx-background-radius: 10;
+}
+
+.nav-tab:hover {
+    -fx-background-color: -bg-hover;
+}
+
+.nav-label {
+    -fx-font-size: 11px;
+    -fx-text-fill: -text-secondary;
+}
+
+.nav-label-active {
+    -fx-font-size: 11px;
+    -fx-font-weight: bold;
+    -fx-text-fill: -accent-blue;
+}
+
+/* Clean ScrollPane */
+.scroll-pane {
+    -fx-background-color: transparent;
+    -fx-background: transparent;
+}
+.scroll-pane > .viewport {
+    -fx-background-color: transparent;
+}

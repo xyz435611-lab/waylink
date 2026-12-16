@@ -1,0 +1,8 @@
+*.class
+dist/
+build_pkg/
+chatapp_media/
+pgdata/
+*.tmp
+*.log
+.vscode/

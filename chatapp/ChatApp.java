@@ -1,0 +1,368 @@
+package chatapp;
+
+import javafx.application.Application;
+import javafx.geometry.Pos;
+import javafx.scene.Node;
+import javafx.scene.Scene;
+import javafx.scene.control.Label;
+import javafx.scene.layout.*;
+import javafx.scene.paint.Color;
+import javafx.stage.Stage;
+
+import java.net.URL;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+
+public class ChatApp extends Application {
+
+    private enum MenuTab {
+        CHAT, CONTACTS, SETTINGS, PROFILE
+    }
+
+    private Stage primaryStage;
+    private Scene mainScene;
+    private BorderPane appShell;
+    private StackPane contentArea;
+
+    private Models.UserProfile currentUser;
+    private List<Models.Contact> contacts;
+    private List<Models.ChatThread> chatThreads;
+    private WaylinkSocketClient socketClient;
+
+    private ChatView chatView;
+    private ContactsView contactsView;
+    private SettingsView settingsView;
+    private ProfileView profileView;
+
+    private MenuTab activeTab = MenuTab.CHAT;
+    private boolean darkMode = true;       // Default: Dark Mode
+    private boolean use24Hour = false;     // Default: 12-Hour Format
+    private String selectedLanguage = "English";
+    private final Set<String> currentOnlineEmails = new HashSet<>();
+
+    private VBox chatTabBtn, contactsTabBtn, settingsTabBtn, profileTabBtn;
+    private Label chatBadgeLbl;
+
+    @Override
+    public void start(Stage stage) {
+        this.primaryStage = stage;
+        stage.setTitle("waylink");
+        stage.getIcons().setAll(Icons.renderWaylinkTaskbarIcon());
+        stage.setMinWidth(820);
+        stage.setMinHeight(580);
+
+        DatabaseManager.init();
+        WaylinkSocketServer.startIfNotRunning();
+
+        showWelcomeScreen();
+        stage.show();
+    }
+
+    @Override
+    public void stop() {
+        disconnectSocket();
+    }
+
+    private void showWelcomeScreen() {
+        disconnectSocket();
+        primaryStage.setTitle("waylink");
+        WelcomeView welcome = new WelcomeView(
+            selectedLanguage,
+            lang -> selectedLanguage = lang,
+            this::showLoginScreen,
+            this::showSignUpScreen
+        );
+        Scene scene = new Scene(welcome, 980, 680);
+        applyStylesheet(scene);
+        primaryStage.setScene(scene);
+    }
+
+    private void showLoginScreen() {
+        LoginView loginView = new LoginView(
+            user -> {
+                this.currentUser = user;
+                showMainChatInterface();
+            },
+            this::showVerifyScreen,
+            this::showWelcomeScreen,
+            this::showSignUpScreen
+        );
+        Scene loginScene = new Scene(loginView, 980, 680);
+        applyStylesheet(loginScene);
+        primaryStage.setScene(loginScene);
+    }
+
+    private void showSignUpScreen() {
+        SignUpView signUpView = new SignUpView(
+            this::showVerifyScreen,
+            this::showWelcomeScreen
+        );
+        Scene scene = new Scene(signUpView, 980, 680);
+        applyStylesheet(scene);
+        primaryStage.setScene(scene);
+    }
+
+    private void showVerifyScreen(Models.UserProfile user) {
+        VerifyEmailView verifyView = new VerifyEmailView(
+            user,
+            verifiedUser -> {
+                this.currentUser = verifiedUser;
+                showMainChatInterface();
+            },
+            this::showWelcomeScreen
+        );
+        Scene scene = new Scene(verifyView, 980, 680);
+        applyStylesheet(scene);
+        primaryStage.setScene(scene);
+    }
+
+    private void showMainChatInterface() {
+        contacts = DatabaseManager.loadUserContacts(currentUser.email);
+        chatThreads = new ArrayList<>();
+        for (Models.Contact c : contacts) {
+            List<Models.Message> history = DatabaseManager.loadConversation(currentUser.email, c.id);
+            if (!history.isEmpty()) {
+                chatThreads.add(new Models.ChatThread(c, 0, history));
+            }
+        }
+
+        appShell = new BorderPane();
+        appShell.getStyleClass().add("app-root");
+        if (darkMode) {
+            appShell.getStyleClass().add("dark-theme");
+        }
+
+        contentArea = new StackPane();
+        appShell.setCenter(contentArea);
+        appShell.setBottom(buildBottomNav());
+
+        contactsView = new ContactsView(
+            currentUser.email,
+            contacts,
+            contact -> {
+                switchTab(MenuTab.CHAT);
+                chatView.openChatWithContact(contact);
+            }
+        );
+
+        chatView = new ChatView(
+            currentUser.email,
+            chatThreads,
+            contacts,
+            contact -> {
+                switchTab(MenuTab.CONTACTS);
+                contactsView.showContactInfo(contact);
+            },
+            this::updateUnreadBadge,
+            () -> {
+                applyOnlineSetToContacts();
+                contactsView.refresh();
+                if (socketClient != null) socketClient.requestOnlineList();
+            }
+        );
+        chatView.setUse24HourFormat(use24Hour);
+
+        settingsView = new SettingsView(
+            currentUser,
+            darkMode,
+            use24Hour,
+            isDark -> {
+                darkMode = isDark;
+                if (darkMode) {
+                    if (!appShell.getStyleClass().contains("dark-theme")) {
+                        appShell.getStyleClass().add("dark-theme");
+                    }
+                } else {
+                    appShell.getStyleClass().remove("dark-theme");
+                }
+            },
+            is24 -> {
+                use24Hour = is24;
+                chatView.setUse24HourFormat(use24Hour);
+            },
+            () -> switchTab(MenuTab.PROFILE)
+        );
+
+        profileView = new ProfileView(
+            currentUser,
+            updatedUser -> {
+                if (socketClient != null && socketClient.isOpen()) {
+                    socketClient.broadcastProfileUpdate(updatedUser);
+                }
+            },
+            this::showWelcomeScreen
+        );
+
+        connectWebSocket();
+        updateUnreadBadge();
+        switchTab(MenuTab.CHAT);
+
+        mainScene = new Scene(appShell, 980, 680);
+        applyStylesheet(mainScene);
+        primaryStage.setScene(mainScene);
+    }
+
+    private void connectWebSocket() {
+        try {
+            socketClient = new WaylinkSocketClient(
+                "ws://127.0.0.1:" + WaylinkSocketServer.PORT,
+                currentUser.email,
+                this::handleOnlineUsersUpdate,
+                (fromEmail, timestamp, text) -> chatView.receiveDirectMessage(fromEmail, timestamp, text),
+                (fromEmail, isTyping) -> chatView.handleTyping(fromEmail, isTyping),
+                (fromEmail, timestamp, mediaType, fileName, fileSize, savedPath) ->
+                    chatView.receiveMediaMessage(fromEmail, timestamp, mediaType, fileName, fileSize, savedPath),
+                this::handleRemoteProfileUpdate,
+                () -> primaryStage.setTitle("waylink \u2014 " + currentUser.username + " (Online)")
+            );
+            socketClient.connect();
+            chatView.setSocketClient(socketClient);
+        } catch (Exception e) {
+            System.err.println("[waylink-ws] Could not connect client: " + e.getMessage());
+        }
+    }
+
+    private void handleRemoteProfileUpdate(String email, String first, String last,
+                                           String username, String bio, String savedAvatarPath) {
+        if (contacts == null) return;
+        for (Models.Contact c : contacts) {
+            if (c.id.equalsIgnoreCase(email)) {
+                c.firstName = first;
+                c.lastName = last;
+                c.username = username;
+                c.bio = bio;
+                if (savedAvatarPath != null && !savedAvatarPath.isBlank()) {
+                    c.avatarPath = savedAvatarPath;
+                }
+            }
+        }
+        if (chatView != null) chatView.refreshAllViews();
+        if (contactsView != null) contactsView.refresh();
+    }
+
+    private void disconnectSocket() {
+        if (socketClient != null) {
+            try {
+                socketClient.close();
+            } catch (Exception ignored) {
+            }
+            socketClient = null;
+        }
+    }
+
+    private void handleOnlineUsersUpdate(Set<String> onlineEmails) {
+        currentOnlineEmails.clear();
+        currentOnlineEmails.addAll(onlineEmails);
+        applyOnlineSetToContacts();
+        if (chatView != null) {
+            chatView.refreshOnlineStatuses();
+        }
+        if (contactsView != null) {
+            contactsView.refresh();
+        }
+    }
+
+    private void applyOnlineSetToContacts() {
+        if (contacts == null) return;
+        for (Models.Contact c : contacts) {
+            boolean isOnline = currentOnlineEmails.contains(c.id.toLowerCase());
+            c.online = isOnline;
+            c.status = isOnline ? "online" : "offline";
+            if (!isOnline) {
+                c.typing = false;
+            }
+        }
+    }
+
+    private HBox buildBottomNav() {
+        chatBadgeLbl = new Label("0");
+        chatBadgeLbl.getStyleClass().add("unread-badge");
+
+        chatTabBtn = createNavTab("Chat", Icons.CHAT_BUBBLE, MenuTab.CHAT, true);
+        contactsTabBtn = createNavTab("Contacts", Icons.CONTACTS_GROUP, MenuTab.CONTACTS, false);
+        settingsTabBtn = createNavTab("Settings", Icons.SETTINGS_GEAR, MenuTab.SETTINGS, false);
+        profileTabBtn = createNavTab("Profile", Icons.PROFILE_CIRCLE, MenuTab.PROFILE, false);
+
+        HBox nav = new HBox(12, chatTabBtn, contactsTabBtn, settingsTabBtn, profileTabBtn);
+        nav.getStyleClass().add("bottom-nav");
+        nav.setAlignment(Pos.CENTER);
+
+        for (Node n : nav.getChildren()) {
+            HBox.setHgrow(n, Priority.ALWAYS);
+        }
+        return nav;
+    }
+
+    private VBox createNavTab(String labelText, String svgPath, MenuTab tab, boolean withBadge) {
+        Node icon = Icons.svg(svgPath, 22, Color.web("#8E92A4"));
+        StackPane iconWrap = new StackPane(icon);
+        iconWrap.setMinSize(36, 26);
+
+        if (withBadge) {
+            StackPane.setAlignment(chatBadgeLbl, Pos.TOP_RIGHT);
+            iconWrap.getChildren().add(chatBadgeLbl);
+        }
+
+        Label lbl = new Label(labelText);
+        lbl.getStyleClass().add("nav-label");
+
+        VBox box = new VBox(2, iconWrap, lbl);
+        box.getStyleClass().add("nav-tab");
+        box.setAlignment(Pos.CENTER);
+        box.setUserData(svgPath);
+        box.setOnMouseClicked(e -> switchTab(tab));
+        return box;
+    }
+
+    private void switchTab(MenuTab tab) {
+        this.activeTab = tab;
+        switch (tab) {
+            case CHAT -> {
+                chatView.refreshRecentChats();
+                contentArea.getChildren().setAll(chatView);
+            }
+            case CONTACTS -> contentArea.getChildren().setAll(contactsView);
+            case SETTINGS -> contentArea.getChildren().setAll(settingsView);
+            case PROFILE -> contentArea.getChildren().setAll(profileView);
+        }
+        updateNavStyles();
+    }
+
+    private void updateNavStyles() {
+        styleTab(chatTabBtn, activeTab == MenuTab.CHAT);
+        styleTab(contactsTabBtn, activeTab == MenuTab.CONTACTS);
+        styleTab(settingsTabBtn, activeTab == MenuTab.SETTINGS);
+        styleTab(profileTabBtn, activeTab == MenuTab.PROFILE);
+    }
+
+    private void styleTab(VBox tabBox, boolean isActive) {
+        String svgPath = (String) tabBox.getUserData();
+        StackPane iconWrap = (StackPane) tabBox.getChildren().get(0);
+        Color c = isActive ? Color.web("#27E85A") : Color.web("#8E92A4");
+        iconWrap.getChildren().set(0, Icons.svg(svgPath, 22, c));
+
+        Label lbl = (Label) tabBox.getChildren().get(1);
+        lbl.getStyleClass().removeAll("nav-label", "nav-label-active");
+        lbl.getStyleClass().add(isActive ? "nav-label-active" : "nav-label");
+    }
+
+    private void updateUnreadBadge() {
+        int totalUnread = chatThreads.stream().mapToInt(t -> t.unreadCount).sum();
+        chatBadgeLbl.setText(String.valueOf(totalUnread));
+        chatBadgeLbl.setVisible(totalUnread > 0);
+        chatBadgeLbl.setManaged(totalUnread > 0);
+    }
+
+    private void applyStylesheet(Scene scene) {
+        URL css = getClass().getResource("styles.css");
+        if (css != null) {
+            scene.getStylesheets().add(css.toExternalForm());
+        }
+    }
+
+    public static void main(String[] args) {
+        launch(args);
+    }
+}
