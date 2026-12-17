@@ -119,9 +119,27 @@
     -fx-background-color: #2B2E3B;
 }
 
-.app-root .login-card {
-    -fx-background-color: -bg-primary;
-    -fx-border-color: -border-color;
+.app-root .label {
+    -fx-text-fill: -text-primary;
+}
+
+.app-root .row-subtitle,
+.app-root .row-time,
+.app-root .header-subtitle,
+.app-root .nav-label {
+    -fx-text-fill: -text-secondary;
+}
+
+.app-root .nav-label-active {
+    -fx-text-fill: -accent-blue;
+}
+
+.app-root .link-btn {
+    -fx-text-fill: -accent-blue;
+}
+
+.app-root .danger-btn {
+    -fx-text-fill: -accent-red;
 }
 
 .pinned-banner {
@@ -273,6 +291,10 @@
     -fx-faint-focus-color: transparent;
     -fx-highlight-fill: #6415D5;
     -fx-highlight-text-fill: #FFFFFF;
+}
+
+.bubble-selectable .text {
+    -fx-fill: -text-primary;
 }
 
 .bubble-selectable .content {
