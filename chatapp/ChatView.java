@@ -15,7 +15,6 @@ import javafx.scene.layout.*;
 import javafx.scene.paint.Color;
 import javafx.scene.shape.Circle;
 import javafx.scene.shape.Rectangle;
-import javafx.scene.text.TextFlow;
 import javafx.stage.FileChooser;
 import javafx.stage.Stage;
 import javafx.util.Duration;
@@ -30,7 +29,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
-public class ChatView extends BorderPane {
+public final class ChatView extends BorderPane {
 
     private static final Pattern URL_PATTERN = Pattern.compile("(https?://\\S+)");
 
@@ -55,7 +54,6 @@ public class ChatView extends BorderPane {
     private boolean showingNewChatPicker = false;
     private boolean use24HourFormat = false;
     private boolean darkMode = true;
-    private Color messageTextColor = Color.web("#F5F5F7");
 
     private MediaHelper.VoiceRecorder activeRecorder;
     private File pendingVoiceFile;
@@ -96,11 +94,6 @@ public class ChatView extends BorderPane {
         if (!showingNewChatPicker && activeThread != null) {
             rightPane.getChildren().setAll(buildConversationPane(activeThread));
         }
-    }
-
-    public void setMessageTextColor(Color color) {
-        this.messageTextColor = color;
-        refreshAllViews();
     }
 
     public void refreshOnlineStatuses() {

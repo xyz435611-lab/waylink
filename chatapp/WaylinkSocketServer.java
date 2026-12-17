@@ -9,7 +9,7 @@ import java.net.ServerSocket;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
-public class WaylinkSocketServer extends WebSocketServer {
+public final class WaylinkSocketServer extends WebSocketServer {
 
     public static final int PORT = 8887;
     private static WaylinkSocketServer instance;
@@ -39,8 +39,8 @@ public class WaylinkSocketServer extends WebSocketServer {
     }
 
     private static boolean isPortAvailable(int port) {
-        try (ServerSocket ignored = new ServerSocket(port)) {
-            return true;
+        try (ServerSocket ss = new ServerSocket(port)) {
+            return ss.getLocalPort() > 0;
         } catch (Exception e) {
             return false;
         }

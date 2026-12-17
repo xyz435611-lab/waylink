@@ -10,7 +10,7 @@ import javafx.stage.FileChooser;
 import java.io.File;
 import java.util.function.Consumer;
 
-public class ProfileView extends BorderPane {
+public final class ProfileView extends BorderPane {
 
     private final Models.UserProfile user;
     private final Consumer<Models.UserProfile> onProfileUpdated;

@@ -14,7 +14,7 @@ import javafx.scene.layout.VBox;
 
 import java.util.function.Consumer;
 
-public class LoginView extends StackPane {
+public final class LoginView extends StackPane {
 
     public LoginView(Consumer<Models.UserProfile> onLoginSuccess,
                      Consumer<Models.UserProfile> onNeedsVerification,

@@ -13,7 +13,7 @@ import javafx.scene.layout.VBox;
 
 import java.util.function.Consumer;
 
-public class WelcomeView extends StackPane {
+public final class WelcomeView extends StackPane {
 
     public WelcomeView(String currentLanguage, Consumer<String> onLanguageChange,
                        Runnable onSignIn, Runnable onSignUp) {

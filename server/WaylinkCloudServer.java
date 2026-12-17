@@ -14,7 +14,7 @@ import java.time.Instant;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 
-public class WaylinkCloudServer extends WebSocketServer {
+public final class WaylinkCloudServer extends WebSocketServer {
 
     private final Map<String, WebSocket> onlineByEmail = new ConcurrentHashMap<>();
     private final Map<WebSocket, String> emailBySocket = new ConcurrentHashMap<>();

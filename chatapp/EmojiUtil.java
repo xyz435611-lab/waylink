@@ -1,30 +1,30 @@
 package chatapp;
 
-import javafx.scene.Node;
 import javafx.scene.image.Image;
 import javafx.scene.image.ImageView;
 import javafx.scene.image.PixelFormat;
 import javafx.scene.image.PixelWriter;
 import javafx.scene.image.WritableImage;
-import javafx.scene.layout.HBox;
 import javafx.scene.text.Text;
 import javafx.scene.text.TextFlow;
 import javafx.scene.paint.Color;
 
 import java.awt.Font;
-import java.awt.FontMetrics;
 import java.awt.Graphics2D;
 import java.awt.RenderingHints;
 import java.awt.font.FontRenderContext;
 import java.awt.font.TextLayout;
 import java.awt.geom.Rectangle2D;
 import java.awt.image.BufferedImage;
+import java.io.ByteArrayInputStream;
+import java.io.InputStream;
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipInputStream;
 
 /**
  * Real color-emoji support. JavaFX text nodes render emoji as monochrome
@@ -36,11 +36,13 @@ public class EmojiUtil {
     public static final String EMOJI_FONT = "Segoe UI Emoji";
 
     private static final Map<String, Image> CACHE = new ConcurrentHashMap<>();
+    private static final Map<String, byte[]> NOTO_PNG_BYTES = new ConcurrentHashMap<>();
 
     /** Category name -> emoji tokens. */
     public static final Map<String, String[]> CATEGORIES = new LinkedHashMap<>();
 
     static {
+        loadNotoZip();
         CATEGORIES.put("Smileys", new String[]{
             "\uD83D\uDE00", "\uD83D\uDE03", "\uD83D\uDE04", "\uD83D\uDE01", "\uD83D\uDE06", "\uD83D\uDE05", "\uD83E\uDD23", "\uD83D\uDE02",
             "\uD83D\uDE0A", "\uD83D\uDE43", "\uD83D\uDE09", "\uD83D\uDE0A", "\uD83D\uDE07", "\uD83E\uDD70", "\uD83D\uDE0D", "\uD83E\uDD29",
@@ -145,12 +147,45 @@ public class EmojiUtil {
         return false;
     }
 
-    /** Rasterizes one emoji token to a color JavaFX image (cached). */
+    private static void loadNotoZip() {
+        try (InputStream is = EmojiUtil.class.getResourceAsStream("noto_emojis.zip")) {
+            if (is == null) return;
+            try (ZipInputStream zis = new ZipInputStream(is)) {
+                ZipEntry entry;
+                while ((entry = zis.getNextEntry()) != null) {
+                    if (!entry.isDirectory() && entry.getName().endsWith(".png")) {
+                        String key = entry.getName().substring(0, entry.getName().length() - 4);
+                        NOTO_PNG_BYTES.put(key, zis.readAllBytes());
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    private static String toNotoKey(String token) {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < token.length(); ) {
+            int cp = token.codePointAt(i);
+            i += Character.charCount(cp);
+            if (cp == 0xFE0F) continue;
+            if (sb.length() > 0) sb.append("_");
+            sb.append(String.format("%04x", cp));
+        }
+        return sb.toString();
+    }
+
+    public static boolean hasColorSprite(String token) {
+        return NOTO_PNG_BYTES.containsKey(toNotoKey(token));
+    }
+
+    /** Returns a full-color Noto Emoji image (cached). */
     public static Image image(String token, double displaySize) {
-        String key = token + "@" + (int) displaySize;
+        String key = toNotoKey(token);
         Image cached = CACHE.get(key);
         if (cached != null) return cached;
-        Image img = rasterize(token, displaySize);
+        byte[] png = NOTO_PNG_BYTES.get(key);
+        Image img = png != null ? new Image(new ByteArrayInputStream(png)) : rasterize(token, displaySize);
         if (img != null) CACHE.put(key, img);
         return img;
     }

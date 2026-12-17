@@ -16,7 +16,6 @@ import java.util.List;
  */
 public class UITheme {
 
-    private static final String STYLESHEET = "chatapp/styles.css";
     private static boolean dark = true;
 
     private UITheme() {}

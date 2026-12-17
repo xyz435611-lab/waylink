@@ -44,8 +44,13 @@ public class EmojiPicker {
                     String cat = line.substring(0, sep).trim();
                     String rest = line.substring(sep + 1).trim();
                     if (rest.isEmpty()) continue;
-                    List<String> list = Arrays.asList(rest.split("\\s+"));
-                    CATEGORIES.put(cat, list);
+                    List<String> list = new ArrayList<>();
+                    for (String tok : rest.split("\\s+")) {
+                        if (!tok.isEmpty() && EmojiUtil.hasColorSprite(tok)) {
+                            list.add(tok);
+                        }
+                    }
+                    if (!list.isEmpty()) CATEGORIES.put(cat, list);
                 }
             }
         } catch (Exception ignored) {

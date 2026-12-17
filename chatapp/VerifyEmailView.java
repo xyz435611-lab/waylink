@@ -12,7 +12,7 @@ import javafx.scene.layout.VBox;
 
 import java.util.function.Consumer;
 
-public class VerifyEmailView extends StackPane {
+public final class VerifyEmailView extends StackPane {
 
     public VerifyEmailView(Models.UserProfile user, Consumer<Models.UserProfile> onVerified, Runnable onBackToWelcome) {
         getStyleClass().add("login-bg");

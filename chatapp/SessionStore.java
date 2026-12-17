@@ -4,7 +4,6 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.InetAddress;
-import java.net.NetworkInterface;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Properties;
@@ -84,7 +83,6 @@ public class SessionStore {
             long lastLogin = Long.parseLong(data[3]);
             long now = System.currentTimeMillis();
             long fiveDaysMs = 5L * 24 * 60 * 60 * 1000;
-            long sixDaysMs = 6L * 24 * 60 * 60 * 1000;
             long diff = now - lastLogin;
             return diff <= fiveDaysMs;
         } catch (NumberFormatException e) {

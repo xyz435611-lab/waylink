@@ -11,7 +11,7 @@ import java.util.Optional;
 import java.util.function.Consumer;
 import java.util.stream.Collectors;
 
-public class ContactsView extends BorderPane {
+public final class ContactsView extends BorderPane {
 
     private final String currentUserEmail;
     private final List<Models.Contact> contacts;

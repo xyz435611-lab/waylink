@@ -12,7 +12,7 @@ import javafx.stage.FileChooser;
 import java.io.File;
 import java.util.function.Consumer;
 
-public class SignUpView extends StackPane {
+public final class SignUpView extends StackPane {
 
     private String selectedAvatarPath = "";
 

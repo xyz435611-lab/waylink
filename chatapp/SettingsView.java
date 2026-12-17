@@ -9,7 +9,7 @@ import javafx.scene.paint.Color;
 
 import java.util.function.Consumer;
 
-public class SettingsView extends BorderPane {
+public final class SettingsView extends BorderPane {
 
     private final Models.UserProfile currentUser;
     private final Consumer<Boolean> onToggleDarkMode;
@@ -165,6 +165,7 @@ public class SettingsView extends BorderPane {
         darkToggle.setOnToggle(val -> {
             darkMode = val;
             onToggleDarkMode.accept(darkMode);
+            showAppearanceDetail();
         });
 
         Label timeLbl = new Label("Time Format");

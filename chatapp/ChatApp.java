@@ -67,6 +67,7 @@ public class ChatApp extends Application {
                     Platform.runLater(() -> {
                         this.currentUser = resumedUser;
                         showMainChatInterface();
+                        stage.show();
                     });
                     return;
                 }
@@ -205,10 +206,8 @@ public class ChatApp extends Application {
                     if (!appShell.getStyleClass().contains("dark-theme")) {
                         appShell.getStyleClass().add("dark-theme");
                     }
-                    chatView.setMessageTextColor(Color.web("#F5F5F7"));
                 } else {
                     appShell.getStyleClass().remove("dark-theme");
-                    chatView.setMessageTextColor(Color.web("#111111"));
                 }
                 chatView.setDarkMode(darkMode);
                 contactsView.setDarkMode(darkMode);
