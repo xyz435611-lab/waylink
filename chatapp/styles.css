@@ -79,22 +79,22 @@
 
 .login-card {
     -fx-background-color: #181920;
-    -fx-background-radius: 18;
+    -fx-background-radius: 12;
     -fx-border-color: #2A2C38;
-    -fx-border-radius: 18;
-    -fx-effect: dropshadow(gaussian, rgba(0, 0, 0, 0.45), 28, 0, 0, 10);
+    -fx-border-radius: 12;
+    -fx-effect: dropshadow(gaussian, rgba(0, 0, 0, 0.14), 10, 0, 0, 2);
 }
 
 .app-root .login-card {
     -fx-background-color: #FFFFFF;
     -fx-border-color: #E4E4E7;
-    -fx-effect: dropshadow(gaussian, rgba(0, 0, 0, 0.08), 20, 0, 0, 6);
+    -fx-effect: dropshadow(gaussian, rgba(0, 0, 0, 0.08), 8, 0, 0, 2);
 }
 
 .app-root.dark-theme .login-card {
     -fx-background-color: #181920;
     -fx-border-color: #2A2C38;
-    -fx-effect: dropshadow(gaussian, rgba(0, 0, 0, 0.45), 28, 0, 0, 10);
+    -fx-effect: dropshadow(gaussian, rgba(0, 0, 0, 0.14), 10, 0, 0, 2);
 }
 
 .login-title {
@@ -145,17 +145,17 @@
 }
 
 .primary-btn {
-    -fx-background-color: linear-gradient(to right, #6415D5, #27E85A);
+    -fx-background-color: #6415D5;
     -fx-text-fill: #FFFFFF;
     -fx-font-size: 14px;
     -fx-font-weight: bold;
-    -fx-background-radius: 10;
+    -fx-background-radius: 8;
     -fx-padding: 11 18 11 18;
     -fx-cursor: hand;
 }
 
 .primary-btn:hover {
-    -fx-opacity: 0.9;
+    -fx-background-color: #7429E0;
 }
 
 .secondary-btn {
@@ -435,9 +435,12 @@
 }
 
 .reply-quote {
-    -fx-border-color: transparent transparent transparent -accent-blue;
-    -fx-border-width: 0 0 0 2.5;
-    -fx-padding: 2 0 2 8;
+    -fx-background-color: rgba(100, 21, 213, 0.12);
+    -fx-background-radius: 6;
+    -fx-border-color: rgba(100, 21, 213, 0.35);
+    -fx-border-width: 1;
+    -fx-border-radius: 6;
+    -fx-padding: 4 8 4 8;
 }
 
 .composer-bar {
@@ -449,9 +452,9 @@
 
 .composer-input-wrap {
     -fx-background-color: -bg-secondary;
-    -fx-background-radius: 20;
+    -fx-background-radius: 12;
     -fx-border-color: -border-color;
-    -fx-border-radius: 20;
+    -fx-border-radius: 12;
     -fx-padding: 4 10 4 14;
 }
 
@@ -464,7 +467,7 @@
 
 .icon-btn {
     -fx-background-color: transparent;
-    -fx-background-radius: 18;
+    -fx-background-radius: 8;
     -fx-padding: 6;
     -fx-cursor: hand;
 }
@@ -719,8 +722,8 @@
 .emoji-picker-box {
     -fx-background-color: -bg-primary;
     -fx-border-width: 0;
-    -fx-background-radius: 14;
-    -fx-effect: dropshadow(gaussian, rgba(0, 0, 0, 0.24), 16, 0, 0, 4);
+    -fx-background-radius: 10;
+    -fx-effect: dropshadow(gaussian, rgba(0, 0, 0, 0.14), 10, 0, 0, 2);
 }
 
 .app-root .waylink-wordmark-way {

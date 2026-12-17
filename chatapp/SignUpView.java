@@ -91,7 +91,7 @@ public final class SignUpView extends StackPane {
             protected void updateItem(CountryData.CountryOption item, boolean empty) {
                 super.updateItem(item, empty);
                 setText(empty || item == null ? "\uD83C\uDDFA\uD83C\uDDF8  US (+1)" : item.flag() + "  " + item.iso() + " (" + item.dialCode() + ")");
-                setStyle("-fx-text-fill: #F5F5F7;");
+                setStyle("-fx-text-fill: " + (UITheme.isDark() ? "#F5F5F7;" : "#111111;"));
             }
         });
 

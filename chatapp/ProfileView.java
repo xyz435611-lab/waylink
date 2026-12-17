@@ -35,8 +35,8 @@ public final class ProfileView extends BorderPane {
         Label fullName = new Label(user.getFullName());
         fullName.getStyleClass().add("header-title");
         fullName.setStyle("-fx-font-size: 22px;");
-        Label status = new Label("online \u2022 " + user.username);
-        status.setStyle("-fx-font-size: 13px; -fx-text-fill: #27E85A;");
+        Label status = new Label("Online  " + user.username);
+        status.setStyle("-fx-font-size: 13px; -fx-text-fill: #16A34A;");
 
         Button changePicBtn = new Button("Change Profile Picture");
         changePicBtn.getStyleClass().add("secondary-btn");

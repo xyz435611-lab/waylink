@@ -24,7 +24,7 @@ public final class WelcomeView extends StackPane {
         HBox wordmark = Icons.waylinkWordmark(34, UITheme.isDark());
 
         Label tagline = new Label("Connect. Chat. Share");
-        tagline.setStyle("-fx-font-size: 16px; -fx-font-weight: bold; -fx-text-fill: #27E85A;");
+        tagline.setStyle("-fx-font-size: 16px; -fx-font-weight: bold; -fx-text-fill: " + (UITheme.isDark() ? "#27E85A;" : "#6415D5;"));
 
         Label desc = new Label("Fast, encrypted messaging with real-time presence.");
         desc.getStyleClass().add("login-subtitle");
@@ -52,7 +52,7 @@ public final class WelcomeView extends StackPane {
             protected void updateItem(String item, boolean empty) {
                 super.updateItem(item, empty);
                 setText(empty || item == null ? "English" : item);
-                setStyle("-fx-text-fill: #F5F5F7;");
+                setStyle("-fx-text-fill: " + (UITheme.isDark() ? "#F5F5F7;" : "#111111;"));
             }
         });
         langBox.valueProperty().addListener((obs, o, n) -> {
