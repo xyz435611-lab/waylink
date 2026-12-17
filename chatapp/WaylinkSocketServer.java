@@ -59,39 +59,57 @@ public final class WaylinkSocketServer extends WebSocketServer {
         }
     }
 
+    private static final int MAX_FRAME_CHARS = 35 * 1024 * 1024;
+
     @Override
     public void onMessage(WebSocket conn, String message) {
-        if (message == null) return;
+        if (message == null || message.length() > MAX_FRAME_CHARS) return;
         String[] parts = message.split("\\|", 8);
         String cmd = parts[0];
 
         if ("AUTH".equals(cmd) && parts.length >= 2) {
+            if (emailBySocket.containsKey(conn)) return;
             String email = parts[1].trim().toLowerCase();
+            if (email.isEmpty() || !email.contains("@")) return;
+            WebSocket existing = onlineByEmail.get(email);
+            if (existing != null && existing.isOpen() && existing != conn) {
+                return;
+            }
             onlineByEmail.put(email, conn);
             emailBySocket.put(conn, email);
             broadcastOnlineList();
-        } else if ("GET_ONLINE".equals(cmd)) {
+            return;
+        }
+
+        String authedEmail = emailBySocket.get(conn);
+        if (authedEmail == null) return;
+
+        if ("GET_ONLINE".equals(cmd)) {
             String payload = "ONLINE_LIST|" + String.join(",", onlineByEmail.keySet());
             if (conn.isOpen()) conn.send(payload);
         } else if ("MSG".equals(cmd) && parts.length >= 5) {
+            if (!authedEmail.equalsIgnoreCase(parts[1].trim())) return;
             String toEmail = parts[2].trim().toLowerCase();
             WebSocket target = onlineByEmail.get(toEmail);
             if (target != null && target.isOpen()) {
                 target.send(message);
             }
         } else if ("TYPING".equals(cmd) && parts.length >= 4) {
+            if (!authedEmail.equalsIgnoreCase(parts[1].trim())) return;
             String toEmail = parts[2].trim().toLowerCase();
             WebSocket target = onlineByEmail.get(toEmail);
             if (target != null && target.isOpen()) {
                 target.send(message);
             }
         } else if ("MEDIA".equals(cmd) && parts.length >= 8) {
+            if (!authedEmail.equalsIgnoreCase(parts[1].trim())) return;
             String toEmail = parts[2].trim().toLowerCase();
             WebSocket target = onlineByEmail.get(toEmail);
             if (target != null && target.isOpen()) {
                 target.send(message);
             }
         } else if ("PROFILE_UPDATE".equals(cmd) && parts.length >= 7) {
+            if (!authedEmail.equalsIgnoreCase(parts[1].trim())) return;
             for (WebSocket ws : onlineByEmail.values()) {
                 if (ws != conn && ws.isOpen()) {
                     ws.send(message);

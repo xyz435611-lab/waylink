@@ -13,7 +13,7 @@ public class DatabaseManager {
     private static final String PORT = System.getenv().getOrDefault("WAYLINK_DB_PORT", "5432");
     private static final String DB_NAME = System.getenv().getOrDefault("WAYLINK_DB_NAME", "waylink");
     private static final String DB_USER = System.getenv().getOrDefault("WAYLINK_DB_USER", "postgres");
-    private static final String DB_PASS = System.getenv().getOrDefault("WAYLINK_DB_PASS", "postgres");
+    private static final String DB_PASS = System.getenv().getOrDefault("WAYLINK_DB_PASS", "");
 
     private static boolean dbAvailable = false;
 
@@ -95,6 +95,9 @@ public class DatabaseManager {
     }
 
     private static void ensureDatabaseExists() throws SQLException {
+        if (!DB_NAME.matches("^[a-zA-Z0-9_]{1,63}$")) {
+            throw new SQLException("Invalid database identifier.");
+        }
         String adminUrl = "jdbc:postgresql://" + HOST + ":" + PORT + "/postgres";
         try (Connection conn = DriverManager.getConnection(adminUrl, DB_USER, DB_PASS);
              PreparedStatement check = conn.prepareStatement("SELECT 1 FROM pg_database WHERE datname = ?")) {
@@ -102,7 +105,7 @@ public class DatabaseManager {
             ResultSet rs = check.executeQuery();
             if (!rs.next()) {
                 try (Statement st = conn.createStatement()) {
-                    st.executeUpdate("CREATE DATABASE " + DB_NAME);
+                    st.executeUpdate("CREATE DATABASE \"" + DB_NAME + "\"");
                 }
             }
         }
@@ -214,7 +217,9 @@ public class DatabaseManager {
             if (expectedHash == null || expires == null || expires.toInstant().isBefore(Instant.now())) {
                 return false;
             }
-            if (!expectedHash.equals(codeHash)) {
+            if (!java.security.MessageDigest.isEqual(
+                    expectedHash.getBytes(java.nio.charset.StandardCharsets.UTF_8),
+                    codeHash.getBytes(java.nio.charset.StandardCharsets.UTF_8))) {
                 return false;
             }
             try (PreparedStatement upd = conn.prepareStatement(
@@ -244,7 +249,8 @@ public class DatabaseManager {
             }
             return mapUser(rs);
         } catch (SQLException e) {
-            throw new IllegalArgumentException("Database error: " + e.getMessage());
+            System.err.println("[waylink-db] Authentication query error: " + e.getMessage());
+            throw new IllegalArgumentException("Authentication service temporarily unavailable.");
         }
     }
 

@@ -49,7 +49,7 @@ public class EmailService {
               </div>
               <p style="font-size:12px;color:#8E92A4;">If you did not create a Waylink account, you can safely ignore this email.</p>
             </div>
-            """.formatted(escapeHtml(username), code);
+            """.formatted(escapeHtml(username), escapeHtml(code));
 
         // 1. Prefer HTTPS Webhook (works on Render/Koyeb/Fly.io where SMTP ports are blocked)
         String webhook = getWebhookUrl();
@@ -95,6 +95,10 @@ public class EmailService {
     }
 
     private static void sendViaWebhook(String webhookUrl, String to, String subject, String html) throws Exception {
+        URI uri = URI.create(webhookUrl);
+        if (!"https".equalsIgnoreCase(uri.getScheme())) {
+            throw new SecurityException("Email webhook URL must use HTTPS.");
+        }
         String json = "{"
             + "\"to\":\"" + escapeJson(to) + "\","
             + "\"subject\":\"" + escapeJson(subject) + "\","
@@ -107,7 +111,7 @@ public class EmailService {
             .build();
 
         HttpRequest req = HttpRequest.newBuilder()
-            .uri(URI.create(webhookUrl))
+            .uri(uri)
             .timeout(Duration.ofSeconds(20))
             .header("Content-Type", "application/json")
             .POST(HttpRequest.BodyPublishers.ofString(json))
@@ -116,21 +120,40 @@ public class EmailService {
         HttpResponse<String> resp = http.send(req, HttpResponse.BodyHandlers.ofString());
         if (resp.statusCode() < 200 || resp.statusCode() >= 400) {
             throw new IllegalStateException(
-                "Email webhook failed (HTTP " + resp.statusCode() + " -> " + resp.uri() + ")"
+                "Email webhook failed (HTTP " + resp.statusCode() + ")"
             );
         }
     }
 
     private static String escapeHtml(String s) {
         if (s == null) return "";
-        return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;");
+        return s.replace("&", "&amp;")
+                .replace("<", "&lt;")
+                .replace(">", "&gt;")
+                .replace("\"", "&quot;")
+                .replace("'", "&#39;");
     }
 
     private static String escapeJson(String s) {
         if (s == null) return "";
-        return s.replace("\\", "\\\\")
-                .replace("\"", "\\\"")
-                .replace("\n", "\\n")
-                .replace("\r", "\\r");
+        StringBuilder sb = new StringBuilder(s.length() + 16);
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            switch (c) {
+                case '\\' -> sb.append("\\\\");
+                case '"' -> sb.append("\\\"");
+                case '\n' -> sb.append("\\n");
+                case '\r' -> sb.append("\\r");
+                case '\t' -> sb.append("\\t");
+                default -> {
+                    if (c < 0x20) {
+                        sb.append(String.format("\\u%04x", (int) c));
+                    } else {
+                        sb.append(c);
+                    }
+                }
+            }
+        }
+        return sb.toString();
     }
 }

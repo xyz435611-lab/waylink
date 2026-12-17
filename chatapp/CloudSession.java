@@ -24,7 +24,14 @@ public class CloudSession {
         if (client != null && client.isOpen()) {
             return client;
         }
-        client = new WaylinkSocketClient(SERVER_URL, "");
+        java.net.URI uri = java.net.URI.create(SERVER_URL.trim());
+        String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase();
+        String host = uri.getHost() == null ? "" : uri.getHost().toLowerCase();
+        boolean isLoopback = "localhost".equals(host) || "127.0.0.1".equals(host) || "::1".equals(host) || "[::1]".equals(host);
+        if (!"wss".equals(scheme) && !("ws".equals(scheme) && isLoopback)) {
+            throw new SecurityException("Insecure WebSocket URL rejected: remote servers must use wss://");
+        }
+        client = new WaylinkSocketClient(SERVER_URL.trim(), "");
         boolean ok = client.connectBlocking(45, TimeUnit.SECONDS);
         if (!ok || !client.isOpen()) {
             throw new IllegalStateException("Could not connect to Waylink cloud server. Please try again.");
@@ -54,9 +61,12 @@ public class CloudSession {
         if (!needsCode && token != null && !token.isBlank()) {
             SessionStore.save(user.email, token);
         }
-        // If 2FA is enabled but session is valid for this IP within 5 days, skip 2FA
-        if (needsCode && user.twoFactorEnabled && SessionStore.shouldSkip2FA()) {
-            needsCode = false;
+        // Only skip 2FA when a valid server-verified token exists for this exact email & IP within 5 days
+        if (needsCode && user.twoFactorEnabled && SessionStore.shouldSkip2FA(user.email)) {
+            Models.UserProfile resumed = resume();
+            if (resumed != null && resumed.email != null && resumed.email.equalsIgnoreCase(user.email)) {
+                needsCode = false;
+            }
         }
         return new LoginResult(user, needsCode);
     }
@@ -77,9 +87,9 @@ public class CloudSession {
         }
     }
 
-    /** Check if 2FA should be skipped for current session (same IP, within 5 days) */
-    public static boolean shouldSkip2FA() {
-        return SessionStore.shouldSkip2FA();
+    /** Check if 2FA should be skipped for the given email (same IP, within 5 days) */
+    public static boolean shouldSkip2FA(String email) {
+        return SessionStore.shouldSkip2FA(email);
     }
 
     /** Clears the stored session (called on explicit log out). */
@@ -302,13 +312,21 @@ public class CloudSession {
     }
 
     private static String saveAvatarIfPresent(String email, String b64) {
-        if (b64 == null || b64.isBlank()) return "";
+        if (b64 == null || b64.isBlank() || b64.length() > 4 * 1024 * 1024 + 64) return "";
         try {
-            Path dir = Path.of("chatapp_media");
-            Files.createDirectories(dir);
-            Path out = dir.resolve("avatar_" + email.replace("@", "_") + ".png");
-            Files.write(out, Base64.getDecoder().decode(b64));
-            return out.toAbsolutePath().toString();
+            byte[] decoded = Base64.getDecoder().decode(b64);
+            if (decoded.length > 3 * 1024 * 1024) return "";
+            Path baseDir = Path.of("chatapp_media").toAbsolutePath().normalize();
+            Files.createDirectories(baseDir);
+            String safeId = (email == null ? "user" : email).replaceAll("[^a-zA-Z0-9._-]", "_");
+            while (safeId.startsWith(".")) safeId = safeId.substring(1);
+            if (safeId.isEmpty()) safeId = "user";
+            Path out = baseDir.resolve("avatar_" + safeId + ".png").normalize();
+            if (!out.startsWith(baseDir)) {
+                throw new SecurityException("Blocked path traversal in avatar filename.");
+            }
+            Files.write(out, decoded);
+            return out.toString();
         } catch (Exception e) {
             return "";
         }

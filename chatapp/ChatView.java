@@ -1054,7 +1054,17 @@ public final class ChatView extends BorderPane {
                 new FileChooser.ExtensionFilter("Documents", "*.pdf", "*.docx", "*.doc", "*.xlsx", "*.xls", "*.pptx", "*.ppt", "*.txt", "*.zip")
             );
             File file = chooser.showOpenDialog(getScene() != null ? getScene().getWindow() : null);
-            if (file != null) sendMediaFile(file, null, thread, messagesBox, msgScroll);
+            if (file != null) {
+                if (WaylinkSocketClient.isDangerousFileName(file.getName())) {
+                    Alert warn = new Alert(Alert.AlertType.WARNING,
+                        "Executable and script files cannot be sent for security reasons.", ButtonType.OK);
+                    warn.setHeaderText("Blocked Attachment Type");
+                    ThemeHelper.styleDialog(warn, darkMode);
+                    warn.showAndWait();
+                    return;
+                }
+                sendMediaFile(file, null, thread, messagesBox, msgScroll);
+            }
         });
 
         pane.setTop(topStack);
@@ -1447,7 +1457,16 @@ public final class ChatView extends BorderPane {
         if (path == null || path.isBlank()) return;
         try {
             File f = new File(path);
-            if (f.exists() && Desktop.isDesktopSupported()) Desktop.getDesktop().open(f);
+            if (!f.exists() || !f.isFile()) return;
+            if (WaylinkSocketClient.isDangerousFileName(f.getName())) {
+                Alert warn = new Alert(Alert.AlertType.WARNING,
+                    "Opening executable or script files directly from chat is blocked for your safety.", ButtonType.OK);
+                warn.setHeaderText("Blocked Unsafe File");
+                ThemeHelper.styleDialog(warn, darkMode);
+                warn.showAndWait();
+                return;
+            }
+            if (Desktop.isDesktopSupported()) Desktop.getDesktop().open(f);
         } catch (Exception ignored) {}
     }
 

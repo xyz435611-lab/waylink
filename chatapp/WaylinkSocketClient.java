@@ -61,6 +61,30 @@ public class WaylinkSocketClient extends WebSocketClient {
         void onProfileUpdated(String email, String firstName, String lastName, String username, String bio, String savedAvatarPath);
     }
 
+    private static final int MAX_MEDIA_BYTES = 25 * 1024 * 1024;
+    private static final int MAX_AVATAR_BYTES = 3 * 1024 * 1024;
+    private static final Set<String> BLOCKED_EXTENSIONS = Set.of(
+        ".exe", ".bat", ".cmd", ".ps1", ".vbs", ".vbe", ".js", ".jse", ".wsf", ".wsh",
+        ".msi", ".msp", ".scr", ".com", ".pif", ".lnk", ".hta", ".jar", ".reg", ".dll", ".cpl"
+    );
+
+    public static boolean isDangerousFileName(String name) {
+        if (name == null) return true;
+        String lower = name.trim().toLowerCase();
+        while (lower.endsWith(".") || lower.endsWith(" ")) {
+            lower = lower.substring(0, lower.length() - 1);
+        }
+        for (String ext : BLOCKED_EXTENSIONS) {
+            if (lower.endsWith(ext)) return true;
+        }
+        return false;
+    }
+
+    private static String sanitizeToken(String s) {
+        if (s == null) return "";
+        return s.replace("|", "").replace("\r", "").replace("\n", "").trim();
+    }
+
     private final String userEmail;
     private Consumer<Set<String>> onOnlineListUpdate;
     private DirectMessageHandler onDirectMessage;
@@ -104,7 +128,7 @@ public class WaylinkSocketClient extends WebSocketClient {
     @Override
     public void onOpen(ServerHandshake handshakedata) {
         if (userEmail != null && !userEmail.isEmpty()) {
-            send("AUTH|" + userEmail);
+            send("AUTH|" + sanitizeToken(userEmail));
             send("GET_ONLINE");
         }
         if (onConnectedStatus != null) {
@@ -130,7 +154,7 @@ public class WaylinkSocketClient extends WebSocketClient {
 
     public void authenticateSession(String email) {
         if (isOpen() && email != null && !email.isBlank()) {
-            send("AUTH|" + email.trim().toLowerCase());
+            send("AUTH|" + sanitizeToken(email).toLowerCase());
             send("GET_ONLINE");
         }
     }
@@ -138,6 +162,14 @@ public class WaylinkSocketClient extends WebSocketClient {
     @Override
     public void onMessage(String message) {
         if (message == null) return;
+        try {
+            handleIncomingMessage(message);
+        } catch (Exception ignored) {
+            // Safely drop malformed or maliciously crafted frames without terminating receive thread
+        }
+    }
+
+    private void handleIncomingMessage(String message) {
         String[] parts = message.split("\\|", 10);
         String cmd = parts[0];
 
@@ -211,7 +243,11 @@ public class WaylinkSocketClient extends WebSocketClient {
             String mediaType = parts[5];
             String fileName = decodeStr(parts[6]);
             String fileSize = parts[7];
-            byte[] raw = gunzip(Base64.getDecoder().decode(parts[8]));
+            if (isDangerousFileName(fileName) || parts[8].length() > 36 * 1024 * 1024) {
+                return;
+            }
+            byte[] raw = gunzipBounded(Base64.getDecoder().decode(parts[8]), MAX_MEDIA_BYTES);
+            if (raw == null) return;
             String savedPath = saveMediaBytes(fileName, raw);
             String chatKey = toKey.startsWith("group:") ? toKey : fromEmail;
             if (onMedia != null && savedPath != null) {
@@ -225,9 +261,11 @@ public class WaylinkSocketClient extends WebSocketClient {
             String bio = decodeStr(parts[5]);
             String avatarB64 = parts[6];
             String avatarPath = null;
-            if (avatarB64 != null && !avatarB64.isEmpty()) {
+            if (avatarB64 != null && !avatarB64.isEmpty() && avatarB64.length() <= 4 * 1024 * 1024 + 64) {
                 byte[] bytes = Base64.getDecoder().decode(avatarB64);
-                avatarPath = saveMediaBytes("avatar_" + email.replace("@", "_") + ".png", bytes);
+                if (bytes.length <= MAX_AVATAR_BYTES) {
+                    avatarPath = saveMediaBytes("avatar_" + email.replaceAll("[^a-zA-Z0-9._-]", "_") + ".png", bytes);
+                }
             }
             String finalAvatarPath = avatarPath;
             if (onProfileUpdate != null) {
@@ -243,40 +281,40 @@ public class WaylinkSocketClient extends WebSocketClient {
     public void sendDirectMessage(String fromEmail, String toEmail, long timestamp, String msgId, String text, boolean isPrivate) {
         if (!isOpen()) return;
         String cmd = isPrivate ? "PRIVATE_MSG" : "MSG";
-        send(cmd + "|" + fromEmail.trim().toLowerCase() + "|" + toEmail.trim().toLowerCase() + "|" + timestamp + "|" + msgId + "|" + encodeStr(text));
+        send(cmd + "|" + sanitizeToken(fromEmail).toLowerCase() + "|" + sanitizeToken(toEmail).toLowerCase() + "|" + timestamp + "|" + sanitizeToken(msgId) + "|" + encodeStr(text));
     }
 
     public void sendGroupMessage(String groupId, String fromEmail, String fromName, long timestamp, String msgId, String text) {
         if (!isOpen()) return;
-        send("GROUP_MSG|" + groupId + "|" + fromEmail.trim().toLowerCase() + "|" + encodeStr(fromName) + "|" + timestamp + "|" + msgId + "|" + encodeStr(text));
+        send("GROUP_MSG|" + sanitizeToken(groupId) + "|" + sanitizeToken(fromEmail).toLowerCase() + "|" + encodeStr(fromName) + "|" + timestamp + "|" + sanitizeToken(msgId) + "|" + encodeStr(text));
     }
 
     public void sendReadReceipt(String fromReader, String toSender, String msgId) {
         if (!isOpen()) return;
-        send("MSG_STATUS|" + fromReader.trim().toLowerCase() + "|" + toSender.trim().toLowerCase() + "|" + msgId + "|READ");
+        send("MSG_STATUS|" + sanitizeToken(fromReader).toLowerCase() + "|" + sanitizeToken(toSender).toLowerCase() + "|" + sanitizeToken(msgId) + "|READ");
     }
 
     public void sendPrivateSeen(String fromReader, String toSender, String msgId) {
         if (!isOpen()) return;
-        send("PRIVATE_SEEN|" + fromReader.trim().toLowerCase() + "|" + toSender.trim().toLowerCase() + "|" + msgId);
+        send("PRIVATE_SEEN|" + sanitizeToken(fromReader).toLowerCase() + "|" + sanitizeToken(toSender).toLowerCase() + "|" + sanitizeToken(msgId));
     }
 
     public void sendPin(String fromEmail, String toKey, String preview) {
         if (!isOpen()) return;
-        send("PIN_MSG|" + fromEmail.trim().toLowerCase() + "|" + toKey.trim().toLowerCase() + "|" + encodeStr(preview));
+        send("PIN_MSG|" + sanitizeToken(fromEmail).toLowerCase() + "|" + sanitizeToken(toKey).toLowerCase() + "|" + encodeStr(preview));
     }
 
     public void sendTyping(String fromEmail, String toEmail, boolean typing) {
         if (!isOpen()) return;
-        send("TYPING|" + fromEmail.trim().toLowerCase() + "|" + toEmail.trim().toLowerCase() + "|" + typing);
+        send("TYPING|" + sanitizeToken(fromEmail).toLowerCase() + "|" + sanitizeToken(toEmail).toLowerCase() + "|" + typing);
     }
 
     public void sendMedia(String fromEmail, String toEmail, long timestamp, String msgId, String mediaType, String fileName, String fileSize, byte[] bytes) {
-        if (!isOpen()) return;
+        if (!isOpen() || isDangerousFileName(fileName) || bytes == null || bytes.length > MAX_MEDIA_BYTES) return;
         byte[] gz = gzip(bytes);
         String nameB64 = encodeStr(fileName);
         String dataB64 = Base64.getEncoder().encodeToString(gz);
-        send("MEDIA|" + fromEmail.trim().toLowerCase() + "|" + toEmail.trim().toLowerCase() + "|" + timestamp + "|" + msgId + "|" + mediaType + "|" + nameB64 + "|" + fileSize + "|" + dataB64);
+        send("MEDIA|" + sanitizeToken(fromEmail).toLowerCase() + "|" + sanitizeToken(toEmail).toLowerCase() + "|" + timestamp + "|" + sanitizeToken(msgId) + "|" + sanitizeToken(mediaType) + "|" + nameB64 + "|" + sanitizeToken(fileSize) + "|" + dataB64);
     }
 
     public void broadcastProfileUpdate(Models.UserProfile user) {
@@ -304,11 +342,26 @@ public class WaylinkSocketClient extends WebSocketClient {
         }
     }
 
-    private byte[] gunzip(byte[] gzBytes) {
-        try (ByteArrayInputStream bis = new ByteArrayInputStream(gzBytes); GZIPInputStream gz = new GZIPInputStream(bis)) {
-            return gz.readAllBytes();
+    private byte[] gunzipBounded(byte[] gzBytes, int maxBytes) {
+        if (gzBytes == null || gzBytes.length > maxBytes) return null;
+        try (ByteArrayInputStream bis = new ByteArrayInputStream(gzBytes);
+             GZIPInputStream gz = new GZIPInputStream(bis);
+             ByteArrayOutputStream bos = new ByteArrayOutputStream()) {
+            byte[] buf = new byte[8192];
+            int total = 0;
+            int read;
+            while ((read = gz.read(buf)) != -1) {
+                total += read;
+                if (total > maxBytes) {
+                    throw new SecurityException("Decompressed payload exceeded maximum allowed size.");
+                }
+                bos.write(buf, 0, read);
+            }
+            return bos.toByteArray();
+        } catch (SecurityException se) {
+            return null;
         } catch (Exception e) {
-            return gzBytes;
+            return gzBytes.length <= maxBytes ? gzBytes : null;
         }
     }
 
@@ -322,17 +375,29 @@ public class WaylinkSocketClient extends WebSocketClient {
 
     private String decodeStr(String b64) {
         if (b64 == null || b64.isEmpty()) return "";
-        return new String(Base64.getDecoder().decode(b64), StandardCharsets.UTF_8);
+        try {
+            return new String(Base64.getDecoder().decode(b64), StandardCharsets.UTF_8);
+        } catch (IllegalArgumentException e) {
+            return "";
+        }
     }
 
     private String saveMediaBytes(String fileName, byte[] bytes) {
+        if (bytes == null || bytes.length > MAX_MEDIA_BYTES || isDangerousFileName(fileName)) return null;
         try {
-            Path dir = Path.of("chatapp_media");
-            Files.createDirectories(dir);
-            String safeName = System.currentTimeMillis() + "_" + fileName.replaceAll("[^a-zA-Z0-9._-]", "_");
-            Path out = dir.resolve(safeName);
+            Path baseDir = Path.of("chatapp_media").toAbsolutePath().normalize();
+            Files.createDirectories(baseDir);
+            String cleaned = (fileName == null ? "file" : Path.of(fileName).getFileName().toString())
+                .replaceAll("[^a-zA-Z0-9._-]", "_");
+            while (cleaned.startsWith(".")) cleaned = cleaned.substring(1);
+            if (cleaned.isEmpty() || isDangerousFileName(cleaned)) return null;
+            String safeName = System.currentTimeMillis() + "_" + cleaned;
+            Path out = baseDir.resolve(safeName).normalize();
+            if (!out.startsWith(baseDir)) {
+                throw new SecurityException("Blocked path traversal in media filename.");
+            }
             Files.write(out, bytes);
-            return out.toAbsolutePath().toString();
+            return out.toString();
         } catch (Exception e) {
             return null;
         }
