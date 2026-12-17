@@ -46,10 +46,48 @@ public class CloudSession {
     public static LoginResult login(String email, String password) throws Exception {
         WaylinkSocketClient c = ensureConnected();
         String res = c.callRpc("LOGIN", enc(email), enc(password));
-        int sep = res.indexOf('|');
-        boolean needsCode = Boolean.parseBoolean(res.substring(0, sep));
-        Models.UserProfile user = parseUserProfile(res.substring(sep + 1));
+        // Server replies: needsCode|sessionToken|user  (token empty when OTP required)
+        String[] f = res.split("\\|", 3);
+        boolean needsCode = Boolean.parseBoolean(f[0]);
+        String token = f.length > 2 ? f[1] : "";
+        Models.UserProfile user = parseUserProfile(f[f.length - 1]);
+        if (!needsCode && token != null && !token.isBlank()) {
+            SessionStore.save(user.email, token);
+        }
+        // If 2FA is enabled but session is valid for this IP within 5 days, skip 2FA
+        if (needsCode && user.twoFactorEnabled && SessionStore.shouldSkip2FA()) {
+            needsCode = false;
+        }
         return new LoginResult(user, needsCode);
+    }
+
+    /** Restores a stored session after an app restart. Returns the user, or null. */
+    public static Models.UserProfile resume() {
+        String[] sess = SessionStore.load();
+        if (sess == null) return null;
+        try {
+            WaylinkSocketClient c = ensureConnected();
+            String res = c.callRpc("RESUME", enc(sess[0]), enc(sess[1]));
+            if (res == null || res.isBlank() || "OK".equals(res)) return null;
+            Models.UserProfile user = parseUserProfile(res);
+            SessionStore.save(user.email, sess[1]);
+            return user;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /** Check if 2FA should be skipped for current session (same IP, within 5 days) */
+    public static boolean shouldSkip2FA() {
+        return SessionStore.shouldSkip2FA();
+    }
+
+    /** Clears the stored session (called on explicit log out). */
+    public static void logout(String email) {
+        SessionStore.clear();
+        new Thread(() -> {
+            try { ensureConnected().callRpc("LOGOUT", enc(email)); } catch (Exception ignored) {}
+        }).start();
     }
 
     public static Models.UserProfile register(String email, String password, String username,
@@ -64,7 +102,13 @@ public class CloudSession {
 
     public static boolean verifyCode(String email, String code) throws Exception {
         String res = ensureConnected().callRpc("VERIFY", enc(email), enc(code));
-        return "VERIFIED".equals(res);
+        // Server replies: VERIFIED|sessionToken
+        String[] f = res.split("\\|", 2);
+        boolean ok = "VERIFIED".equals(f[0]);
+        if (ok && f.length > 1 && !f[1].isBlank()) {
+            SessionStore.save(email, f[1]);
+        }
+        return ok;
     }
 
     public static void resendCode(String email) throws Exception {

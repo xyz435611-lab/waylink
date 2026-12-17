@@ -1,6 +1,7 @@
 package chatapp;
 
 import javafx.application.Application;
+import javafx.application.Platform;
 import javafx.geometry.Pos;
 import javafx.scene.Node;
 import javafx.scene.Scene;
@@ -53,16 +54,25 @@ public class ChatApp extends Application {
         stage.setMinWidth(820);
         stage.setMinHeight(580);
 
-        // Warm up cloud connection in background
+        // Attempt to auto-resume session on startup
         new Thread(() -> {
             try {
-                CloudSession.ensureConnected();
+                Models.UserProfile resumedUser = CloudSession.resume();
+                if (resumedUser != null) {
+                    Platform.runLater(() -> {
+                        this.currentUser = resumedUser;
+                        showMainChatInterface();
+                    });
+                    return;
+                }
             } catch (Exception ignored) {
             }
+            // If resume fails, show welcome screen
+            Platform.runLater(() -> {
+                showWelcomeScreen();
+                stage.show();
+            });
         }).start();
-
-        showWelcomeScreen();
-        stage.show();
     }
 
     @Override
@@ -186,8 +196,10 @@ public class ChatApp extends Application {
                     if (!appShell.getStyleClass().contains("dark-theme")) {
                         appShell.getStyleClass().add("dark-theme");
                     }
+                    chatView.setMessageTextColor(Color.web("#F5F5F7"));
                 } else {
                     appShell.getStyleClass().remove("dark-theme");
+                    chatView.setMessageTextColor(Color.web("#111111"));
                 }
             },
             is24 -> {

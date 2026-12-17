@@ -301,6 +301,21 @@
     -fx-text-fill: #4CAF50;
 }
 
+.bubble-time-read {
+    -fx-font-size: 10px;
+    -fx-text-fill: #2196F3;
+}
+
+.bubble-time-delivered {
+    -fx-font-size: 10px;
+    -fx-text-fill: -text-secondary;
+}
+
+.bubble-time-sent {
+    -fx-font-size: 10px;
+    -fx-text-fill: -text-secondary;
+}
+
 .reply-quote {
     -fx-border-color: transparent transparent transparent -accent-blue;
     -fx-border-width: 0 0 0 2.5;
@@ -407,4 +422,39 @@
 }
 .scroll-pane > .viewport {
     -fx-background-color: transparent;
+}
+
+/* Emoji Menu */
+.emoji-menu {
+    -fx-background-color: -bg-primary;
+    -fx-border-color: -border-color;
+    -fx-border-width: 1;
+    -fx-border-radius: 8;
+    -fx-background-radius: 8;
+    -fx-padding: 4;
+}
+
+.emoji-scroll {
+    -fx-background-color: transparent;
+    -fx-background: transparent;
+}
+.emoji-scroll > .viewport {
+    -fx-background-color: transparent;
+}
+
+.emoji-menu .tab-pane {
+    -fx-background-color: transparent;
+}
+.emoji-menu .tab-pane .tab-header-area {
+    -fx-background-color: -bg-secondary;
+    -fx-border-color: transparent transparent -border-color transparent;
+    -fx-border-width: 0 0 1 0;
+}
+.emoji-menu .tab-pane .tab {
+    -fx-background-color: transparent;
+    -fx-text-fill: -text-secondary;
+}
+.emoji-menu .tab-pane .tab:selected {
+    -fx-text-fill: -accent-blue;
+    -fx-font-weight: bold;
 }

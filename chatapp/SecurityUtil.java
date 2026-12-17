@@ -57,6 +57,12 @@ public class SecurityUtil {
         return String.valueOf(code);
     }
 
+    public static String generateToken() {
+        byte[] bytes = new byte[24];
+        RANDOM.nextBytes(bytes);
+        return java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
+    }
+
     public static String hashToken(String token) {
         try {
             MessageDigest md = MessageDigest.getInstance("SHA-256");
