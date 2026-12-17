@@ -38,6 +38,14 @@ public class WelcomeView extends StackPane {
         langBox.getSelectionModel().select(currentLanguage != null ? currentLanguage : "English");
         langBox.getStyleClass().add("login-field");
         langBox.setMaxWidth(Double.MAX_VALUE);
+        langBox.setCellFactory(lv -> new ListCell<>() {
+            @Override
+            protected void updateItem(String item, boolean empty) {
+                super.updateItem(item, empty);
+                setText(empty || item == null ? null : item);
+                setPadding(new Insets(8, 12, 8, 12));
+            }
+        });
         langBox.setButtonCell(new ListCell<>() {
             @Override
             protected void updateItem(String item, boolean empty) {

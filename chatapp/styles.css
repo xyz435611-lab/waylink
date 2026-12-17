@@ -1,6 +1,13 @@
 .root {
     -fx-font-family: "Segoe UI", "SF Pro Text", "Helvetica Neue", Arial, sans-serif;
-    -fx-background-color: #FFFFFF;
+    -bg-primary: #181920;
+    -bg-secondary: #121318;
+    -bg-hover: #242632;
+    -bg-selected: #28233D;
+    -text-primary: #F5F5F7;
+    -text-secondary: #9CA3AF;
+    -border-color: #2C2F3D;
+    -fx-background-color: #121318;
 }
 
 /* ==================== LIGHT THEME VARIABLES ==================== */
@@ -41,9 +48,33 @@
     -fx-background-color: -bg-primary;
 }
 
-/* ==================== LOGIN SCREEN (Waylink Dark Brand) ==================== */
+/* ==================== LOGIN / AUTH SCREENS (Waylink Dark Brand) ==================== */
 .login-bg {
+    -bg-primary: #181920;
+    -bg-secondary: #121318;
+    -bg-grouped: #121318;
+    -bg-hover: #242632;
+    -bg-selected: #28233D;
+    -text-primary: #F5F5F7;
+    -text-secondary: #9CA3AF;
+    -border-color: #2C2F3D;
+    -accent-blue: #27E85A;
+    -accent-green: #27E85A;
+    -accent-red: #FF453A;
     -fx-background-color: radial-gradient(center 50% 35%, radius 75%, #23163B, #121318);
+}
+
+.login-bg .label {
+    -fx-text-fill: #F5F5F7;
+}
+
+.login-bg .secondary-btn {
+    -fx-background-color: #22242E;
+    -fx-text-fill: #27E85A;
+}
+
+.login-bg .secondary-btn:hover {
+    -fx-background-color: #2B2E3B;
 }
 
 .login-card {
@@ -51,6 +82,18 @@
     -fx-background-radius: 18;
     -fx-border-color: #2A2C38;
     -fx-border-radius: 18;
+    -fx-effect: dropshadow(gaussian, rgba(0, 0, 0, 0.45), 28, 0, 0, 10);
+}
+
+.app-root .login-card {
+    -fx-background-color: #FFFFFF;
+    -fx-border-color: #E4E4E7;
+    -fx-effect: dropshadow(gaussian, rgba(0, 0, 0, 0.08), 20, 0, 0, 6);
+}
+
+.app-root.dark-theme .login-card {
+    -fx-background-color: #181920;
+    -fx-border-color: #2A2C38;
     -fx-effect: dropshadow(gaussian, rgba(0, 0, 0, 0.45), 28, 0, 0, 10);
 }
 
@@ -65,7 +108,10 @@
     -fx-text-fill: #9CA3AF;
 }
 
-.login-field {
+.login-field,
+.login-bg .text-field.login-field,
+.login-bg .password-field.login-field,
+.login-bg .combo-box.login-field {
     -fx-background-color: #121318;
     -fx-background-radius: 10;
     -fx-border-color: #2C2F3D;
@@ -73,13 +119,29 @@
     -fx-padding: 11 14 11 14;
     -fx-font-size: 14px;
     -fx-text-fill: #F5F5F7;
-    -fx-prompt-text-fill: #6B7280;
+    -fx-prompt-text-fill: #8E92A4;
 }
 
-.login-field:focused {
+.login-field:focused,
+.login-bg .text-field.login-field:focused,
+.login-bg .password-field.login-field:focused {
     -fx-background-color: #121318;
     -fx-border-color: #27E85A;
     -fx-border-width: 1.5;
+}
+
+.app-root .login-field {
+    -fx-background-color: #F4F4F5;
+    -fx-border-color: #D4D4D8;
+    -fx-text-fill: #111111;
+    -fx-prompt-text-fill: #707579;
+}
+
+.app-root.dark-theme .login-field {
+    -fx-background-color: #121318;
+    -fx-border-color: #2C2F3D;
+    -fx-text-fill: #F5F5F7;
+    -fx-prompt-text-fill: #8E92A4;
 }
 
 .primary-btn {
@@ -119,15 +181,42 @@
     -fx-background-color: #2B2E3B;
 }
 
-.app-root .label {
-    -fx-text-fill: -text-primary;
+.app-root .label,
+.app-root .radio-button,
+.app-root .check-box {
+    -fx-text-fill: #111111;
+}
+
+.app-root.dark-theme .label,
+.app-root.dark-theme .radio-button,
+.app-root.dark-theme .check-box {
+    -fx-text-fill: #F5F5F7;
 }
 
 .app-root .row-subtitle,
 .app-root .row-time,
 .app-root .header-subtitle,
 .app-root .nav-label {
-    -fx-text-fill: -text-secondary;
+    -fx-text-fill: #52525B;
+}
+
+.app-root.dark-theme .row-subtitle,
+.app-root.dark-theme .row-time,
+.app-root.dark-theme .header-subtitle,
+.app-root.dark-theme .nav-label {
+    -fx-text-fill: #9CA3AF;
+}
+
+.app-root .bubble-selectable,
+.app-root .bubble-selectable .text {
+    -fx-text-fill: #111111;
+    -fx-fill: #111111;
+}
+
+.app-root.dark-theme .bubble-selectable,
+.app-root.dark-theme .bubble-selectable .text {
+    -fx-text-fill: #F5F5F7;
+    -fx-fill: #F5F5F7;
 }
 
 .app-root .nav-label-active {
@@ -140,6 +229,13 @@
 
 .app-root .danger-btn {
     -fx-text-fill: -accent-red;
+}
+
+.app-root .avatar-initials,
+.app-root.dark-theme .avatar-initials,
+.app-root .unread-badge,
+.app-root.dark-theme .unread-badge {
+    -fx-text-fill: #FFFFFF;
 }
 
 .pinned-banner {
@@ -481,8 +577,8 @@
     -fx-border-radius: 8;
 }
 
-.combo-box,
-.combo-box-base {
+.app-root .combo-box,
+.app-root .combo-box-base {
     -fx-background-color: -bg-secondary;
     -fx-text-fill: -text-primary;
     -fx-border-color: -border-color;
@@ -490,14 +586,24 @@
     -fx-background-radius: 8;
 }
 
-.combo-box .list-cell {
+.app-root .combo-box .list-cell {
     -fx-text-fill: -text-primary;
     -fx-background-color: -bg-primary;
+}
+
+.login-bg .combo-box .list-cell {
+    -fx-text-fill: #F5F5F7;
+    -fx-background-color: #121318;
 }
 
 .combo-box-popup .list-view {
     -fx-background-color: -bg-primary;
     -fx-border-color: -border-color;
+}
+
+.combo-box-popup .list-view .list-cell {
+    -fx-background-color: -bg-primary;
+    -fx-text-fill: -text-primary;
 }
 
 .combo-box-popup .list-view .list-cell:hover,
@@ -506,8 +612,15 @@
     -fx-text-fill: -text-primary;
 }
 
-.text-field {
+.app-root .text-field {
     -fx-background-color: -bg-secondary;
+    -fx-text-fill: -text-primary;
+    -fx-prompt-text-fill: -text-secondary;
+}
+
+.app-root .search-input,
+.app-root .composer-input {
+    -fx-background-color: transparent;
     -fx-text-fill: -text-primary;
     -fx-prompt-text-fill: -text-secondary;
 }

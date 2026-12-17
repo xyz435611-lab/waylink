@@ -181,6 +181,7 @@ public class Icons {
             Circle circle = new Circle(size / 2.0);
             circle.setFill(color);
             Label lbl = new Label(initials);
+            lbl.getStyleClass().add("avatar-initials");
             lbl.setTextFill(Color.WHITE);
             lbl.setFont(Font.font("System", FontWeight.BOLD, size * 0.38));
             pane.getChildren().addAll(circle, lbl);
@@ -285,12 +286,10 @@ public class Icons {
 
     public static HBox waylinkWordmark(double fontSize, boolean darkBg) {
         Label way = new Label("way");
-        way.setFont(Font.font("Segoe UI", FontWeight.BOLD, fontSize));
-        way.setTextFill(darkBg ? Color.web("#F5F5F7") : Color.web("#121318"));
+        way.setStyle("-fx-font-family: 'Segoe UI'; -fx-font-weight: bold; -fx-font-size: " + fontSize + "px; -fx-text-fill: " + (darkBg ? "#F5F5F7" : "#121318") + ";");
 
         Label link = new Label("link");
-        link.setFont(Font.font("Segoe UI", FontWeight.BOLD, fontSize));
-        link.setTextFill(Color.web("#27E85A"));
+        link.setStyle("-fx-font-family: 'Segoe UI'; -fx-font-weight: bold; -fx-font-size: " + fontSize + "px; -fx-text-fill: #27E85A;");
 
         HBox box = new HBox(0, way, link);
         box.setAlignment(Pos.CENTER);
