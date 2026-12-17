@@ -50,7 +50,12 @@ public class ChatApp extends Application {
     public void start(Stage stage) {
         this.primaryStage = stage;
         stage.setTitle("waylink");
-        stage.getIcons().setAll(Icons.renderWaylinkTaskbarIcon());
+        stage.getIcons().setAll(
+            Icons.renderWaylinkTaskbarIcon(16),
+            Icons.renderWaylinkTaskbarIcon(32),
+            Icons.renderWaylinkTaskbarIcon(64),
+            Icons.renderWaylinkTaskbarIcon(128)
+        );
         stage.setMinWidth(820);
         stage.setMinHeight(580);
 
@@ -165,7 +170,10 @@ public class ChatApp extends Application {
                 switchTab(MenuTab.CHAT);
                 chatView.openChatWithContact(contact, true);
             },
-            contact -> chatView.openSharedMediaDialog(contact)
+            contact -> chatView.openSharedMediaDialog(contact),
+            () -> {
+                if (chatView != null) chatView.refreshAllViews();
+            }
         );
 
         chatView = new ChatView(
@@ -192,6 +200,7 @@ public class ChatApp extends Application {
             use24Hour,
             isDark -> {
                 darkMode = isDark;
+                UITheme.setDark(isDark);
                 if (darkMode) {
                     if (!appShell.getStyleClass().contains("dark-theme")) {
                         appShell.getStyleClass().add("dark-theme");
@@ -201,10 +210,19 @@ public class ChatApp extends Application {
                     appShell.getStyleClass().remove("dark-theme");
                     chatView.setMessageTextColor(Color.web("#111111"));
                 }
+                chatView.setDarkMode(darkMode);
+                contactsView.setDarkMode(darkMode);
             },
             is24 -> {
                 use24Hour = is24;
                 chatView.setUse24HourFormat(use24Hour);
+            },
+            unblockedEmail -> {
+                for (Models.Contact c : contacts) {
+                    if (c.id.equalsIgnoreCase(unblockedEmail)) c.blocked = false;
+                }
+                contactsView.refresh();
+                chatView.refreshAllViews();
             },
             () -> switchTab(MenuTab.PROFILE)
         );

@@ -18,6 +18,8 @@ public class ContactsView extends BorderPane {
     private final Consumer<Models.Contact> onSendMessage;
     private final Consumer<Models.Contact> onStartSecretChat;
     private final Consumer<Models.Contact> onOpenSharedMedia;
+    private final Runnable onBlockChanged;
+    private boolean darkMode = true;
 
     private final VBox contactListBox = new VBox();
     private final TextField searchField = new TextField();
@@ -27,12 +29,14 @@ public class ContactsView extends BorderPane {
     public ContactsView(String currentUserEmail, List<Models.Contact> contacts,
                         Consumer<Models.Contact> onSendMessage,
                         Consumer<Models.Contact> onStartSecretChat,
-                        Consumer<Models.Contact> onOpenSharedMedia) {
+                        Consumer<Models.Contact> onOpenSharedMedia,
+                        Runnable onBlockChanged) {
         this.currentUserEmail = currentUserEmail;
         this.contacts = contacts;
         this.onSendMessage = onSendMessage;
         this.onStartSecretChat = onStartSecretChat;
         this.onOpenSharedMedia = onOpenSharedMedia;
+        this.onBlockChanged = onBlockChanged;
 
         setLeft(buildSidebar());
         setCenter(rightPane);
@@ -44,8 +48,15 @@ public class ContactsView extends BorderPane {
         }
     }
 
+    public void setDarkMode(boolean darkMode) {
+        this.darkMode = darkMode;
+    }
+
     public void refresh() {
         refreshList();
+        if (selectedContact != null) {
+            rightPane.getChildren().setAll(buildInfoView(selectedContact));
+        }
     }
 
     public void showContactInfo(Models.Contact contact) {
@@ -112,12 +123,14 @@ public class ContactsView extends BorderPane {
         dialog.setTitle("Add Waylink Contact");
         dialog.setHeaderText("Find a verified Waylink user");
         dialog.setContentText("Email or @username:");
+        ThemeHelper.styleDialog(dialog, darkMode);
         Optional<String> res = dialog.showAndWait();
         res.ifPresent(query -> {
             Models.Contact found = CloudSession.findUser(query.trim(), currentUserEmail);
             if (found == null) {
                 Alert a = new Alert(Alert.AlertType.WARNING, "No verified Waylink user found for \"" + query + "\".", ButtonType.OK);
                 a.setHeaderText(null);
+                ThemeHelper.styleDialog(a, darkMode);
                 a.showAndWait();
                 return;
             }
@@ -197,8 +210,9 @@ public class ContactsView extends BorderPane {
         videoBtn.setGraphic(Icons.svg(Icons.VIDEO_CALL, 22, Color.web("#27E85A")));
         videoBtn.getStyleClass().add("icon-btn");
         videoBtn.setOnAction(e -> {
-            Alert a = new Alert(Alert.AlertType.INFORMATION, "Starting video call with " + c.mainPhone, ButtonType.OK);
+            Alert a = new Alert(Alert.AlertType.INFORMATION, "Starting video call with " + c.getVisiblePhone(), ButtonType.OK);
             a.setHeaderText(c.getFullName());
+            ThemeHelper.styleDialog(a, darkMode);
             a.showAndWait();
         });
 
@@ -206,8 +220,9 @@ public class ContactsView extends BorderPane {
         callBtn.setGraphic(Icons.svg(Icons.CALL, 20, Color.web("#6415D5")));
         callBtn.getStyleClass().add("icon-btn");
         callBtn.setOnAction(e -> {
-            Alert a = new Alert(Alert.AlertType.INFORMATION, "Calling " + c.mainPhone, ButtonType.OK);
+            Alert a = new Alert(Alert.AlertType.INFORMATION, "Calling " + c.getVisiblePhone(), ButtonType.OK);
             a.setHeaderText(c.getFullName());
+            ThemeHelper.styleDialog(a, darkMode);
             a.showAndWait();
         });
 
@@ -249,6 +264,7 @@ public class ContactsView extends BorderPane {
             c.blocked = !c.blocked;
             if (c.blocked) CloudSession.blockUser(currentUserEmail, c.id);
             else CloudSession.unblockUser(currentUserEmail, c.id);
+            if (onBlockChanged != null) onBlockChanged.run();
             rightPane.getChildren().setAll(buildInfoView(c));
         });
         VBox blockCard = new VBox(blockBtn);
@@ -418,6 +434,7 @@ public class ContactsView extends BorderPane {
     private void showToast(String msg) {
         Alert a = new Alert(Alert.AlertType.INFORMATION, msg, ButtonType.OK);
         a.setHeaderText(null);
+        ThemeHelper.styleDialog(a, darkMode);
         a.showAndWait();
     }
 }

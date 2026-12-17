@@ -13,6 +13,7 @@ import javafx.scene.layout.StackPane;
 import javafx.scene.paint.Color;
 import javafx.scene.paint.CycleMethod;
 import javafx.scene.paint.LinearGradient;
+import javafx.scene.paint.RadialGradient;
 import javafx.scene.paint.Stop;
 import javafx.scene.shape.Circle;
 import javafx.scene.shape.Polygon;
@@ -196,73 +197,90 @@ public class Icons {
         return pane;
     }
 
-    public static Image renderWaylinkTaskbarIcon() {
-        Node logo = waylinkLogo(128, true);
+    public static Image renderWaylinkTaskbarIcon(double size) {
+        Node logo = waylinkLogo(size, true);
         SnapshotParameters params = new SnapshotParameters();
         params.setFill(Color.TRANSPARENT);
-        WritableImage img = new WritableImage(128, 128);
+        WritableImage img = new WritableImage((int) size, (int) size);
         return logo.snapshot(params, img);
     }
 
+    public static Image renderWaylinkTaskbarIcon() {
+        return renderWaylinkTaskbarIcon(128);
+    }
+
     /**
-     * Waylink geometric A/link logo matching the uploaded brand sheet
-     * (#6415D5 purple left, #27E85A green right).
+     * Waylink logo rendered directly from gemini-svg.svg (500x500 viewBox).
      */
     public static Node waylinkLogo(double size, boolean withRoundedBg) {
+        RadialGradient bgGrad = new RadialGradient(0, 0, 0.5, 0.45, 0.65, true, CycleMethod.NO_CYCLE,
+            new Stop(0, Color.web("#222327")),
+            new Stop(1, Color.web("#141518"))
+        );
         LinearGradient purpleGrad = new LinearGradient(0, 1, 1, 0, true, CycleMethod.NO_CYCLE,
-            new Stop(0, Color.web("#6415D5")),
-            new Stop(1, Color.web("#9333EA"))
+            new Stop(0, Color.web("#5B19C9")),
+            new Stop(1, Color.web("#762AEF"))
         );
-        LinearGradient greenGrad = new LinearGradient(0, 0, 1, 1, true, CycleMethod.NO_CYCLE,
-            new Stop(0, Color.web("#27E85A")),
-            new Stop(1, Color.web("#10B981"))
+        LinearGradient topRightGrad = new LinearGradient(0, 0, 1, 1, true, CycleMethod.NO_CYCLE,
+            new Stop(0, Color.web("#29FF34")),
+            new Stop(0.45, Color.web("#35E048")),
+            new Stop(1, Color.web("#5C6399"))
+        );
+        LinearGradient midPeakGrad = new LinearGradient(0.15, 0.2, 0.85, 0.95, true, CycleMethod.NO_CYCLE,
+            new Stop(0, Color.web("#7128E8")),
+            new Stop(0.5, Color.web("#4A899E")),
+            new Stop(1, Color.web("#27EA33"))
+        );
+        LinearGradient foldShadowGrad = new LinearGradient(0, 1, 1, 0, true, CycleMethod.NO_CYCLE,
+            new Stop(0, Color.web("#38107A")),
+            new Stop(1, Color.web("#5A1EC4"))
+        );
+        LinearGradient brightGreenGrad = new LinearGradient(0, 0, 1, 1, true, CycleMethod.NO_CYCLE,
+            new Stop(0, Color.web("#39FF40")),
+            new Stop(1, Color.web("#1BD42A"))
+        );
+        LinearGradient bottomRightShade = new LinearGradient(0, 0, 1, 1, true, CycleMethod.NO_CYCLE,
+            new Stop(0, Color.web("#3D787C")),
+            new Stop(1, Color.web("#1AD828"))
         );
 
-        // Normalized on 100x100 coordinate space
-        Polygon leftWing = new Polygon(
-            50.0, 10.0,
-            14.0, 84.0,
-            34.0, 84.0,
-            50.0, 50.0,
-            50.0, 68.0,
-            62.0, 56.0,
-            50.0, 34.0
-        );
-        leftWing.setFill(purpleGrad);
+        SVGPath p1 = svgFill("M 168 394 L 222 308 L 245 344 C 228 338, 212 356, 198 394 Z", foldShadowGrad);
+        SVGPath p2 = svgFill("M 332 446 L 498 446 L 415 304 L 385 356 L 416 394 L 362 394 Z", bottomRightShade);
+        SVGPath p3 = svgFill("M 6 446 L 207 98 L 243 158 L 106 394 L 210 394 L 198 446 Z", purpleGrad);
+        SVGPath p4 = svgFill("M 252 22 L 372 228 L 336 286 L 218 82 Z", topRightGrad);
+        SVGPath p5 = svgFill("M 176 394 L 252 242 L 348 408 L 302 446 L 234 334 C 222 316, 206 338, 176 394 Z", midPeakGrad);
+        SVGPath p6 = svgFill("M 302 446 L 415 294 L 381 242 L 269 394 Z", brightGreenGrad);
+        SVGPath p7 = svgFill("M 302 446 L 498 446 L 415 304 L 332 446 Z", brightGreenGrad);
+        p7.setOpacity(0.2);
+        SVGPath p8 = svgFill("M 302 446 L 498 446 L 415 304 L 385 356 L 434 394 L 334 394 Z", brightGreenGrad);
 
-        Polygon rightWing = new Polygon(
-            50.0, 10.0,
-            86.0, 84.0,
-            66.0, 84.0,
-            58.0, 68.0,
-            46.0, 80.0,
-            38.0, 66.0,
-            52.0, 52.0,
-            64.0, 66.0,
-            50.0, 34.0
-        );
-        rightWing.setFill(greenGrad);
+        Group raw = new Group(p1, p2, p3, p4, p5, p6, p7, p8);
+        double scale = (withRoundedBg ? size * 0.78 : size) / 500.0;
+        raw.setScaleX(scale);
+        raw.setScaleY(scale);
 
-        Group shapes = new Group(leftWing, rightWing);
-        double scale = (withRoundedBg ? size * 0.68 : size) / 100.0;
-        shapes.setScaleX(scale);
-        shapes.setScaleY(scale);
-
-        StackPane wrap = new StackPane(shapes);
+        StackPane wrap = new StackPane(new Group(raw));
         wrap.setMinSize(size, size);
         wrap.setPrefSize(size, size);
         wrap.setMaxSize(size, size);
 
         if (withRoundedBg) {
             Rectangle bg = new Rectangle(size, size);
-            bg.setArcWidth(size * 0.28);
-            bg.setArcHeight(size * 0.28);
-            bg.setFill(Color.web("#121318"));
+            bg.setArcWidth(size * 0.24);
+            bg.setArcHeight(size * 0.24);
+            bg.setFill(bgGrad);
             bg.setStroke(Color.web("#272935"));
-            bg.setStrokeWidth(1.5);
+            bg.setStrokeWidth(Math.max(1.0, size * 0.02));
             wrap.getChildren().add(0, bg);
         }
         return wrap;
+    }
+
+    private static SVGPath svgFill(String d, javafx.scene.paint.Paint fill) {
+        SVGPath path = new SVGPath();
+        path.setContent(d);
+        path.setFill(fill);
+        return path;
     }
 
     public static HBox waylinkWordmark(double fontSize, boolean darkBg) {

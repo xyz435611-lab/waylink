@@ -424,6 +424,148 @@
     -fx-background-color: transparent;
 }
 
+/* ==================== DIALOGS & POPUPS (Light + Dark) ==================== */
+.dialog-pane {
+    -fx-background-color: -bg-primary;
+    -fx-text-fill: -text-primary;
+}
+
+.dialog-pane > .content.label,
+.dialog-pane .label {
+    -fx-text-fill: -text-primary;
+}
+
+.dialog-pane .header-panel {
+    -fx-background-color: -bg-secondary;
+}
+
+.dialog-pane .header-panel .label {
+    -fx-text-fill: -text-primary;
+    -fx-font-weight: bold;
+}
+
+.dialog-pane .button {
+    -fx-background-color: #6415D5;
+    -fx-text-fill: #FFFFFF;
+    -fx-background-radius: 8;
+    -fx-font-weight: bold;
+    -fx-cursor: hand;
+}
+
+.dialog-pane .button:cancel-button {
+    -fx-background-color: -bg-secondary;
+    -fx-text-fill: -text-primary;
+    -fx-border-color: -border-color;
+    -fx-border-radius: 8;
+}
+
+.combo-box,
+.combo-box-base {
+    -fx-background-color: -bg-secondary;
+    -fx-text-fill: -text-primary;
+    -fx-border-color: -border-color;
+    -fx-border-radius: 8;
+    -fx-background-radius: 8;
+}
+
+.combo-box .list-cell {
+    -fx-text-fill: -text-primary;
+    -fx-background-color: -bg-primary;
+}
+
+.combo-box-popup .list-view {
+    -fx-background-color: -bg-primary;
+    -fx-border-color: -border-color;
+}
+
+.combo-box-popup .list-view .list-cell:hover,
+.combo-box-popup .list-view .list-cell:selected {
+    -fx-background-color: -bg-selected;
+    -fx-text-fill: -text-primary;
+}
+
+.text-field {
+    -fx-background-color: -bg-secondary;
+    -fx-text-fill: -text-primary;
+    -fx-prompt-text-fill: -text-secondary;
+}
+
+.check-box {
+    -fx-text-fill: -text-primary;
+}
+
+.tab-pane .tab-header-area .tab-header-background {
+    -fx-background-color: -bg-secondary;
+}
+
+.tab-pane .tab {
+    -fx-background-color: -bg-secondary;
+}
+
+.tab-pane .tab:selected {
+    -fx-background-color: -bg-primary;
+    -fx-border-color: transparent transparent #27E85A transparent;
+    -fx-border-width: 0 0 2 0;
+}
+
+.tab-pane .tab .tab-label {
+    -fx-text-fill: -text-primary;
+    -fx-font-weight: bold;
+}
+
+.context-menu {
+    -fx-background-color: -bg-primary;
+    -fx-border-color: -border-color;
+    -fx-border-radius: 10;
+    -fx-background-radius: 10;
+}
+
+.menu-item .label {
+    -fx-text-fill: -text-primary;
+}
+
+.menu-item:focused {
+    -fx-background-color: -bg-selected;
+}
+
+.emoji-picker-box {
+    -fx-background-color: -bg-primary;
+    -fx-border-color: -border-color;
+    -fx-border-radius: 12;
+    -fx-background-radius: 12;
+}
+
+.emoji-cat-btn {
+    -fx-background-color: -bg-secondary;
+    -fx-text-fill: -text-secondary;
+    -fx-font-size: 11px;
+    -fx-background-radius: 8;
+    -fx-padding: 4 8 4 8;
+    -fx-cursor: hand;
+}
+
+.emoji-cat-btn-active {
+    -fx-background-color: #6415D5;
+    -fx-text-fill: #FFFFFF;
+    -fx-font-size: 11px;
+    -fx-font-weight: bold;
+    -fx-background-radius: 8;
+    -fx-padding: 4 8 4 8;
+    -fx-cursor: hand;
+}
+
+.emoji-cell-btn {
+    -fx-background-color: transparent;
+    -fx-font-size: 20px;
+    -fx-padding: 2;
+    -fx-background-radius: 6;
+    -fx-cursor: hand;
+}
+
+.emoji-cell-btn:hover {
+    -fx-background-color: -bg-hover;
+}
+
 /* Emoji Menu */
 .emoji-menu {
     -fx-background-color: -bg-primary;

@@ -187,6 +187,10 @@ public class CloudSession {
         try { ensureConnected().callRpc("ADD_GROUP_MEMBER", enc(groupId), enc(memberEmail)); } catch (Exception ignored) {}
     }
 
+    public static void leaveGroup(String memberEmail, String groupId) {
+        try { ensureConnected().callRpc("LEAVE_GROUP", enc(groupId), enc(memberEmail)); } catch (Exception ignored) {}
+    }
+
     public static List<Models.Contact> loadGroups(String email) {
         List<Models.Contact> groups = new ArrayList<>();
         try {
@@ -272,6 +276,7 @@ public class CloudSession {
     }
 
     private static Models.Contact parseContact(String serialized) {
+        String[] f = serialized.split(",", 13);
         Models.UserProfile u = parseUserProfile(serialized);
         Models.Contact c = new Models.Contact(
             u.email, u.firstName, u.lastName, u.phone, u.phone,
@@ -279,6 +284,9 @@ public class CloudSession {
             "offline", false, 0, u.avatarColor
         );
         c.hidePhone = u.hidePhone;
+        if (f.length > 12) {
+            c.blocked = Boolean.parseBoolean(f[12]);
+        }
         return c;
     }
 

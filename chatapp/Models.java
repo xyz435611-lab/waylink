@@ -148,6 +148,11 @@ public class Models {
             }
             return res.isEmpty() ? "W" : res;
         }
+
+        @Override
+        public String toString() {
+            return isGroup ? getFullName() : getFullName() + " (" + username + ")";
+        }
     }
 
     public static class Message {

@@ -449,14 +449,17 @@ public class WaylinkCloudServer extends WebSocketServer {
                     String owner = dec(parts[3]).toLowerCase();
                     StringBuilder sb = new StringBuilder();
                     try (Connection c = getConn(); PreparedStatement ps = c.prepareStatement("""
-                        SELECT u.* FROM users u INNER JOIN user_contacts uc ON LOWER(u.email) = LOWER(uc.contact_email)
+                        SELECT u.*,
+                               EXISTS(SELECT 1 FROM blocked_users bu WHERE LOWER(bu.owner_email) = ? AND LOWER(bu.blocked_email) = LOWER(u.email)) AS is_blocked
+                        FROM users u INNER JOIN user_contacts uc ON LOWER(u.email) = LOWER(uc.contact_email)
                         WHERE LOWER(uc.owner_email) = ? ORDER BY u.first_name, u.username
                     """)) {
                         ps.setString(1, owner);
+                        ps.setString(2, owner);
                         ResultSet rs = ps.executeQuery();
                         while (rs.next()) {
                             if (sb.length() > 0) sb.append(";");
-                            sb.append(serializeUser(rs, false));
+                            sb.append(serializeUser(rs, false)).append(",").append(rs.getBoolean("is_blocked"));
                         }
                     }
                     sendOk(conn, reqId, sb.toString());
@@ -597,6 +600,17 @@ public class WaylinkCloudServer extends WebSocketServer {
                     String member = dec(parts[4]).trim().toLowerCase();
                     try (Connection c = getConn(); PreparedStatement pm = c.prepareStatement(
                         "INSERT INTO group_members (group_id, member_email) VALUES (?, ?) ON CONFLICT DO NOTHING")) {
+                        pm.setString(1, gid);
+                        pm.setString(2, member);
+                        pm.executeUpdate();
+                    }
+                    sendOk(conn, reqId, "OK");
+                }
+                case "LEAVE_GROUP" -> {
+                    String gid = dec(parts[3]).trim();
+                    String member = dec(parts[4]).trim().toLowerCase();
+                    try (Connection c = getConn(); PreparedStatement pm = c.prepareStatement(
+                        "DELETE FROM group_members WHERE group_id = ? AND LOWER(member_email) = ?")) {
                         pm.setString(1, gid);
                         pm.setString(2, member);
                         pm.executeUpdate();

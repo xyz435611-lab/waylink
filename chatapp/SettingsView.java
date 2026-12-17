@@ -14,6 +14,7 @@ public class SettingsView extends BorderPane {
     private final Models.UserProfile currentUser;
     private final Consumer<Boolean> onToggleDarkMode;
     private final Consumer<Boolean> onToggle24Hour;
+    private final Consumer<String> onUnblockUser;
     private final Runnable onOpenProfile;
     private boolean darkMode;
     private boolean use24Hour;
@@ -23,12 +24,13 @@ public class SettingsView extends BorderPane {
 
     public SettingsView(Models.UserProfile currentUser, boolean initialDarkMode, boolean initial24Hour,
                         Consumer<Boolean> onToggleDarkMode, Consumer<Boolean> onToggle24Hour,
-                        Runnable onOpenProfile) {
+                        Consumer<String> onUnblockUser, Runnable onOpenProfile) {
         this.currentUser = currentUser;
         this.darkMode = initialDarkMode;
         this.use24Hour = initial24Hour;
         this.onToggleDarkMode = onToggleDarkMode;
         this.onToggle24Hour = onToggle24Hour;
+        this.onUnblockUser = onUnblockUser;
         this.onOpenProfile = onOpenProfile;
 
         setLeft(buildSidebar());
@@ -159,11 +161,9 @@ public class SettingsView extends BorderPane {
         desc.getStyleClass().add("row-subtitle");
         desc.setWrapText(true);
 
-        CheckBox darkToggle = new CheckBox("Dark Mode (Waylink Default)");
-        darkToggle.setSelected(darkMode);
-        darkToggle.getStyleClass().add("row-title");
-        darkToggle.setOnAction(e -> {
-            darkMode = darkToggle.isSelected();
+        ToggleSwitch darkToggle = new ToggleSwitch("Dark Mode (Waylink Default)", darkMode);
+        darkToggle.setOnToggle(val -> {
+            darkMode = val;
             onToggleDarkMode.accept(darkMode);
         });
 
@@ -211,17 +211,9 @@ public class SettingsView extends BorderPane {
         title.getStyleClass().add("header-title");
         title.setStyle("-fx-font-size: 20px;");
 
-        CheckBox msgNotif = new CheckBox("Message Notifications");
-        msgNotif.setSelected(true);
-        msgNotif.getStyleClass().add("row-title");
-
-        CheckBox preview = new CheckBox("Show Message Preview");
-        preview.setSelected(true);
-        preview.getStyleClass().add("row-title");
-
-        CheckBox sound = new CheckBox("In-App Sounds");
-        sound.setSelected(true);
-        sound.getStyleClass().add("row-title");
+        ToggleSwitch msgNotif = new ToggleSwitch("Message Notifications", true);
+        ToggleSwitch preview = new ToggleSwitch("Show Message Preview", true);
+        ToggleSwitch sound = new ToggleSwitch("In-App Sounds", true);
 
         VBox group = new VBox(12, msgNotif, preview, sound);
         group.getStyleClass().add("card-group");
@@ -240,25 +232,19 @@ public class SettingsView extends BorderPane {
         title.getStyleClass().add("header-title");
         title.setStyle("-fx-font-size: 20px;");
 
-        CheckBox twoFaToggle = new CheckBox("2-Step Verification (Email Code on Login)");
-        twoFaToggle.setSelected(currentUser.twoFactorEnabled);
-        twoFaToggle.getStyleClass().add("row-title");
-        twoFaToggle.setOnAction(e -> {
-            currentUser.twoFactorEnabled = twoFaToggle.isSelected();
+        ToggleSwitch twoFaToggle = new ToggleSwitch("2-Step Verification (Email Code on Login)", currentUser.twoFactorEnabled);
+        twoFaToggle.setOnToggle(val -> {
+            currentUser.twoFactorEnabled = val;
             CloudSession.updatePrivacy(currentUser.email, currentUser.twoFactorEnabled, currentUser.hidePhone);
         });
 
-        CheckBox hidePhoneToggle = new CheckBox("Hide Phone Number from Other Users");
-        hidePhoneToggle.setSelected(currentUser.hidePhone);
-        hidePhoneToggle.getStyleClass().add("row-title");
-        hidePhoneToggle.setOnAction(e -> {
-            currentUser.hidePhone = hidePhoneToggle.isSelected();
+        ToggleSwitch hidePhoneToggle = new ToggleSwitch("Hide Phone Number from Other Users", currentUser.hidePhone);
+        hidePhoneToggle.setOnToggle(val -> {
+            currentUser.hidePhone = val;
             CloudSession.updatePrivacy(currentUser.email, currentUser.twoFactorEnabled, currentUser.hidePhone);
         });
 
-        CheckBox lastSeen = new CheckBox("Share Last Seen & Online Status");
-        lastSeen.setSelected(true);
-        lastSeen.getStyleClass().add("row-title");
+        ToggleSwitch lastSeen = new ToggleSwitch("Share Last Seen & Online Status", true);
 
         VBox group = new VBox(14, twoFaToggle, hidePhoneToggle, lastSeen);
         group.getStyleClass().add("card-group");
@@ -298,6 +284,7 @@ public class SettingsView extends BorderPane {
                 row.setAlignment(Pos.CENTER_LEFT);
                 unblockBtn.setOnAction(e -> {
                     CloudSession.unblockUser(currentUser.email, b.id);
+                    if (onUnblockUser != null) onUnblockUser.accept(b.id);
                     showBlockedUsersDetail();
                 });
                 listBox.getChildren().add(row);
