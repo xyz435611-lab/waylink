@@ -1320,11 +1320,9 @@ public final class ChatView extends BorderPane {
 
         String formattedTime = Models.formatTime(msg.timestamp, use24HourFormat);
         String receipt = "";
-        boolean isRead = false;
         if (msg.outgoing) {
             if (msg.status == Models.DeliveryStatus.READ) {
                 receipt = " \u2713\u2713";
-                isRead = true;
             } else if (msg.status == Models.DeliveryStatus.DELIVERED) {
                 receipt = " \u2713\u2713";
             } else {
@@ -1450,12 +1448,6 @@ public final class ChatView extends BorderPane {
         try {
             File f = new File(path);
             if (f.exists() && Desktop.isDesktopSupported()) Desktop.getDesktop().open(f);
-        } catch (Exception ignored) {}
-    }
-
-    private void openUrl(String url) {
-        try {
-            if (Desktop.isDesktopSupported()) Desktop.getDesktop().browse(java.net.URI.create(url));
         } catch (Exception ignored) {}
     }
 
