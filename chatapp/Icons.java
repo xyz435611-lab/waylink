@@ -285,7 +285,8 @@ public class Icons {
 
     public static HBox waylinkWordmark(double fontSize, boolean darkBg) {
         Label way = new Label("way");
-        way.setStyle("-fx-font-family: 'Segoe UI'; -fx-font-weight: bold; -fx-font-size: " + fontSize + "px; -fx-text-fill: " + (darkBg ? "#F5F5F7" : "#121318") + ";");
+        way.getStyleClass().add("waylink-wordmark-way");
+        way.setStyle("-fx-font-family: 'Segoe UI'; -fx-font-weight: bold; -fx-font-size: " + fontSize + "px;");
 
         Label link = new Label("link");
         link.setStyle("-fx-font-family: 'Segoe UI'; -fx-font-weight: bold; -fx-font-size: " + fontSize + "px; -fx-text-fill: #27E85A;");
@@ -293,5 +294,130 @@ public class Icons {
         HBox box = new HBox(0, way, link);
         box.setAlignment(Pos.CENTER);
         return box;
+    }
+
+    private static Image passShownDarkImg;
+    private static Image passHiddenDarkImg;
+
+    private static Image loadPassDarkImage(boolean shown) {
+        if (shown) {
+            if (passShownDarkImg == null) {
+                try (java.io.InputStream is = Icons.class.getResourceAsStream("Password_shown_Dark_Mode.png")) {
+                    if (is != null) passShownDarkImg = new Image(is, 64, 64, true, true);
+                } catch (Exception ignored) {}
+            }
+            return passShownDarkImg;
+        } else {
+            if (passHiddenDarkImg == null) {
+                try (java.io.InputStream is = Icons.class.getResourceAsStream("Password_Hidden_Dark_Mode.png")) {
+                    if (is != null) passHiddenDarkImg = new Image(is, 64, 64, true, true);
+                } catch (Exception ignored) {}
+            }
+            return passHiddenDarkImg;
+        }
+    }
+
+    public static Node passwordEyeIcon(boolean shown, boolean darkMode, double size) {
+        if (darkMode) {
+            Image img = loadPassDarkImage(shown);
+            if (img != null) {
+                ImageView iv = new ImageView(img);
+                iv.setFitWidth(size);
+                iv.setFitHeight(size);
+                iv.setPreserveRatio(true);
+                iv.setSmooth(true);
+                return iv;
+            }
+        }
+        // White mode SVGs (exact paths from Password_shown_White_Mode.svg & Password_Hidden_White_Mode.svg)
+        Color strokeFill = darkMode ? Color.web("#D1D5DB") : Color.BLACK;
+        Group g = new Group();
+        if (shown) {
+            SVGPath p1 = new SVGPath();
+            p1.setContent("M1 12C1 12 5 4 12 4C19 4 23 12 23 12");
+            p1.setFill(Color.TRANSPARENT);
+            p1.setStroke(strokeFill);
+            p1.setStrokeWidth(2);
+            p1.setStrokeLineCap(javafx.scene.shape.StrokeLineCap.ROUND);
+            p1.setStrokeLineJoin(javafx.scene.shape.StrokeLineJoin.ROUND);
+
+            SVGPath p2 = new SVGPath();
+            p2.setContent("M1 12C1 12 5 20 12 20C19 20 23 12 23 12");
+            p2.setFill(Color.TRANSPARENT);
+            p2.setStroke(strokeFill);
+            p2.setStrokeWidth(2);
+            p2.setStrokeLineCap(javafx.scene.shape.StrokeLineCap.ROUND);
+            p2.setStrokeLineJoin(javafx.scene.shape.StrokeLineJoin.ROUND);
+
+            Circle c = new Circle(12, 12, 3, Color.TRANSPARENT);
+            c.setStroke(strokeFill);
+            c.setStrokeWidth(2);
+            c.setStrokeLineCap(javafx.scene.shape.StrokeLineCap.ROUND);
+            c.setStrokeLineJoin(javafx.scene.shape.StrokeLineJoin.ROUND);
+
+            g.getChildren().addAll(p1, p2, c);
+            double s = size / 24.0;
+            g.setScaleX(s);
+            g.setScaleY(s);
+        } else {
+            SVGPath p1 = new SVGPath();
+            p1.setContent("M22.6928 1.55018C22.3102 1.32626 21.8209 1.45915 21.6 1.84698L19.1533 6.14375C17.4864 5.36351 15.7609 4.96457 14.0142 4.96457C9.32104 4.96457 4.781 7.84644 1.11993 13.2641L1.10541 13.2854L1.09271 13.3038C0.970762 13.4784 0.967649 13.6837 1.0921 13.8563C3.79364 17.8691 6.97705 20.4972 10.3484 21.6018L8.39935 25.0222C8.1784 25.4101 8.30951 25.906 8.69214 26.1299L9.03857 26.3326C9.4212 26.5565 9.91046 26.4237 10.1314 26.0358L23.332 2.86058C23.553 2.47275 23.4219 1.97684 23.0392 1.75291L22.6928 1.55018ZM18.092 8.00705C16.7353 7.40974 15.3654 7.1186 14.0142 7.1186C10.6042 7.1186 7.07416 8.97311 3.93908 12.9239C3.63812 13.3032 3.63812 13.8561 3.93908 14.2354C6.28912 17.197 8.86102 18.9811 11.438 19.689L12.7855 17.3232C11.2462 16.8322 9.97333 15.4627 9.97333 13.5818C9.97333 11.2026 11.7969 9.27368 14.046 9.27368C15.0842 9.27368 16.0317 9.68468 16.7511 10.3612L18.092 8.00705ZM15.639 12.3137C15.2926 11.7767 14.7231 11.4277 14.046 11.4277C12.9205 11.4277 12 12.3906 12 13.5802C12 14.3664 12.8432 15.2851 13.9024 15.3624L15.639 12.3137Z");
+            p1.setFillRule(javafx.scene.shape.FillRule.EVEN_ODD);
+            p1.setFill(strokeFill);
+
+            SVGPath p2 = new SVGPath();
+            p2.setContent("M14.6873 22.1761C19.1311 21.9148 23.4056 19.0687 26.8864 13.931C26.9593 13.8234 27 13.7121 27 13.5797C27 13.4535 26.965 13.3481 26.8956 13.2455C25.5579 11.2677 24.1025 9.62885 22.5652 8.34557L21.506 10.2052C22.3887 10.9653 23.2531 11.87 24.0894 12.9239C24.3904 13.3032 24.3904 13.8561 24.0894 14.2354C21.5676 17.4135 18.7903 19.2357 16.0254 19.827L14.6873 22.1761Z");
+            p2.setFill(strokeFill);
+
+            g.getChildren().addAll(p1, p2);
+            double s = size / 28.0;
+            g.setScaleX(s);
+            g.setScaleY(s);
+        }
+        return new StackPane(new Group(g));
+    }
+
+    public static StackPane passwordFieldWithToggle(javafx.scene.control.PasswordField pf, boolean darkMode) {
+        javafx.scene.control.TextField plain = new javafx.scene.control.TextField();
+        plain.setPromptText(pf.getPromptText());
+        plain.getStyleClass().addAll(pf.getStyleClass());
+        plain.textProperty().bindBidirectional(pf.textProperty());
+        plain.setStyle("-fx-padding: 11 40 11 14;");
+        pf.setStyle("-fx-padding: 11 40 11 14;");
+        plain.setVisible(false);
+        plain.setManaged(false);
+        plain.setOnAction(e -> {
+            if (pf.getOnAction() != null) pf.getOnAction().handle(e);
+        });
+
+        javafx.scene.control.Button eyeBtn = new javafx.scene.control.Button();
+        eyeBtn.setFocusTraversable(false);
+        eyeBtn.setStyle("-fx-background-color: transparent; -fx-padding: 4 10 4 4; -fx-cursor: hand;");
+        eyeBtn.setGraphic(passwordEyeIcon(false, darkMode, 18));
+
+        final boolean[] shown = {false};
+        eyeBtn.setOnAction(e -> {
+            shown[0] = !shown[0];
+            if (shown[0]) {
+                plain.setVisible(true);
+                plain.setManaged(true);
+                pf.setVisible(false);
+                pf.setManaged(false);
+                plain.requestFocus();
+                plain.positionCaret(plain.getText() == null ? 0 : plain.getText().length());
+            } else {
+                pf.setVisible(true);
+                pf.setManaged(true);
+                plain.setVisible(false);
+                plain.setManaged(false);
+                pf.requestFocus();
+                pf.positionCaret(pf.getText() == null ? 0 : pf.getText().length());
+            }
+            eyeBtn.setGraphic(passwordEyeIcon(shown[0], darkMode, 18));
+        });
+
+        StackPane wrap = new StackPane(pf, plain, eyeBtn);
+        StackPane.setAlignment(eyeBtn, Pos.CENTER_RIGHT);
+        return wrap;
     }
 }

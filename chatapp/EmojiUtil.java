@@ -210,9 +210,15 @@ public class EmojiUtil {
             FontRenderContext frc = g.getFontRenderContext();
             TextLayout layout = new TextLayout(token, font, frc);
             Rectangle2D bounds = layout.getBounds();
-            float x = (float) ((px - bounds.getWidth()) / 2.0 - bounds.getX());
-            float y = (float) ((px - bounds.getHeight()) / 2.0 - bounds.getY());
-            layout.draw(g, x, y);
+            double bw = Math.max(1.0, bounds.getWidth());
+            double bh = Math.max(1.0, bounds.getHeight());
+            double scale = 56.0 / Math.max(bw, bh);
+            double drawW = bw * scale;
+            double drawH = bh * scale;
+            g.translate((px - drawW) / 2.0 - bounds.getX() * scale,
+                        (px - drawH) / 2.0 - bounds.getY() * scale);
+            g.scale(scale, scale);
+            layout.draw(g, 0f, 0f);
             g.dispose();
 
             WritableImage fx = new WritableImage(px, px);
@@ -240,11 +246,13 @@ public class EmojiUtil {
                 flow.getChildren().add(t);
             } else {
                 String token = (String) seg[1];
-                double size = fontSize * 1.2;
+                double size = fontSize * 1.15;
                 ImageView iv = new ImageView(image(token, size));
                 iv.setFitWidth(size);
                 iv.setFitHeight(size);
                 iv.setPreserveRatio(true);
+                iv.setSmooth(true);
+                iv.setTranslateY(fontSize * 0.16);
                 flow.getChildren().add(iv);
             }
         }
@@ -264,6 +272,13 @@ public class EmojiUtil {
             if (isEmojiBase(cp)) {
                 int start = i;
                 i += charCount(cp);
+                // Regional indicator flag pairs (e.g. US, BD)
+                if (cp >= 0x1F1E6 && cp <= 0x1F1FF && i < s.length()) {
+                    int nx = s.codePointAt(i);
+                    if (nx >= 0x1F1E6 && nx <= 0x1F1FF) {
+                        i += charCount(nx);
+                    }
+                }
                 while (i < s.length()) {
                     int nx = s.codePointAt(i);
                     if (isJoiner(nx)) {

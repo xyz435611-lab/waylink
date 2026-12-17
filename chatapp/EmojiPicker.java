@@ -70,15 +70,15 @@ public class EmojiPicker {
         double cellSize = (pickerW - 44) / COLS;
         double pickerH = Math.max(360, cellSize * VISIBLE_ROWS + 132);
 
-        VBox root = new VBox(8);
-        root.getStyleClass().addAll("app-root", "emoji-picker-box");
-        if (darkMode) root.getStyleClass().add("dark-theme");
+        VBox card = new VBox(8);
+        card.getStyleClass().addAll("app-root", "emoji-picker-box");
+        if (darkMode) card.getStyleClass().add("dark-theme");
         if (anchor.getScene().getStylesheets() != null) {
-            root.getStylesheets().addAll(anchor.getScene().getStylesheets());
+            card.getStylesheets().addAll(anchor.getScene().getStylesheets());
         }
-        root.setPadding(new Insets(10, 12, 10, 12));
-        root.setPrefSize(pickerW, pickerH);
-        root.setMaxSize(pickerW, pickerH);
+        card.setPadding(new Insets(10, 12, 10, 12));
+        card.setPrefSize(pickerW, pickerH);
+        card.setMaxSize(pickerW, pickerH);
 
         // Search emoji bar (matching reference screenshot)
         TextField searchField = new TextField();
@@ -184,12 +184,30 @@ public class EmojiPicker {
             tabButtons.get(0).fire();
         }
 
-        root.getChildren().addAll(tabBar, searchBox, catTitle, gridScroll);
-        popup.getContent().add(root);
+        card.getChildren().addAll(tabBar, searchBox, catTitle, gridScroll);
+        StackPane outer = new StackPane(card);
+        outer.setPadding(new Insets(10));
+        outer.setStyle("-fx-background-color: transparent;");
+        if (anchor.getScene().getStylesheets() != null) {
+            outer.getStylesheets().addAll(anchor.getScene().getStylesheets());
+        }
+        popup.getContent().add(outer);
+        if (popup.getScene() != null) {
+            popup.getScene().setFill(Color.TRANSPARENT);
+            if (popup.getScene().getRoot() != null) {
+                popup.getScene().getRoot().setStyle("-fx-background-color: transparent;");
+            }
+        }
 
         javafx.geometry.Bounds b = anchor.localToScreen(anchor.getBoundsInLocal());
-        double x = Math.max(win.getX() + 12, b.getMaxX() - pickerW);
-        double y = Math.max(win.getY() + 12, b.getMinY() - pickerH - 8);
+        double x = Math.max(win.getX() + 12, b.getMaxX() - pickerW - 10);
+        double y = Math.max(win.getY() + 12, b.getMinY() - pickerH - 18);
         popup.show(win, x, y);
+        if (popup.getScene() != null) {
+            popup.getScene().setFill(Color.TRANSPARENT);
+            if (popup.getScene().getRoot() != null) {
+                popup.getScene().getRoot().setStyle("-fx-background-color: transparent;");
+            }
+        }
     }
 }

@@ -21,9 +21,10 @@ public final class LoginView extends StackPane {
                      Runnable onBackToWelcome,
                      Runnable onGoToSignUp) {
         getStyleClass().add("login-bg");
+        if (!UITheme.isDark()) getStyleClass().add("light-auth");
 
         Node logo = Icons.waylinkLogo(64, true);
-        HBox wordmark = Icons.waylinkWordmark(26, true);
+        HBox wordmark = Icons.waylinkWordmark(26, UITheme.isDark());
 
         Label subtitle = new Label("Sign in to your Waylink account");
         subtitle.getStyleClass().add("login-subtitle");
@@ -39,6 +40,7 @@ public final class LoginView extends StackPane {
         PasswordField passwordField = new PasswordField();
         passwordField.setPromptText("Enter your password");
         passwordField.getStyleClass().add("login-field");
+        StackPane passwordWrap = Icons.passwordFieldWithToggle(passwordField, UITheme.isDark());
 
         Label errorLabel = new Label();
         errorLabel.setStyle("-fx-text-fill: #FF453A; -fx-font-size: 12px;");
@@ -110,7 +112,7 @@ public final class LoginView extends StackPane {
         HBox footerRow = new HBox(12, backBtn, signUpLink);
         footerRow.setAlignment(Pos.CENTER);
 
-        VBox form = new VBox(8, emailLabel, emailField, passLabel, passwordField, errorLabel);
+        VBox form = new VBox(8, emailLabel, emailField, passLabel, passwordWrap, errorLabel);
         form.setAlignment(Pos.CENTER_LEFT);
         VBox.setMargin(passLabel, new Insets(6, 0, 0, 0));
 

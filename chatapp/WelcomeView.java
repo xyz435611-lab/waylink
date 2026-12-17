@@ -18,9 +18,10 @@ public final class WelcomeView extends StackPane {
     public WelcomeView(String currentLanguage, Consumer<String> onLanguageChange,
                        Runnable onSignIn, Runnable onSignUp) {
         getStyleClass().add("login-bg");
+        if (!UITheme.isDark()) getStyleClass().add("light-auth");
 
         Node logo = Icons.waylinkLogo(96, true);
-        HBox wordmark = Icons.waylinkWordmark(34, true);
+        HBox wordmark = Icons.waylinkWordmark(34, UITheme.isDark());
 
         Label tagline = new Label("Connect. Chat. Share");
         tagline.setStyle("-fx-font-size: 16px; -fx-font-weight: bold; -fx-text-fill: #27E85A;");

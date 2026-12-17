@@ -151,7 +151,9 @@ public class Models {
 
         @Override
         public String toString() {
-            return isGroup ? getFullName() : getFullName() + " (" + username + ")";
+            if (isGroup) return getFullName();
+            String uname = username == null ? "" : username.replace("@", "").trim();
+            return uname.isEmpty() ? getFullName() : getFullName() + " (" + uname + ")";
         }
     }
 

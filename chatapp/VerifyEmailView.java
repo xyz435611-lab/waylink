@@ -16,6 +16,7 @@ public final class VerifyEmailView extends StackPane {
 
     public VerifyEmailView(Models.UserProfile user, Consumer<Models.UserProfile> onVerified, Runnable onBackToWelcome) {
         getStyleClass().add("login-bg");
+        if (!UITheme.isDark()) getStyleClass().add("light-auth");
 
         Node logo = Icons.waylinkLogo(64, true);
         Label title = new Label("Verify Your Email");
@@ -26,11 +27,17 @@ public final class VerifyEmailView extends StackPane {
         info.setWrapText(true);
         info.setAlignment(Pos.CENTER);
 
-        TextField codeField = new TextField();
-        codeField.setPromptText("Enter 6-digit code");
-        codeField.getStyleClass().add("login-field");
-        codeField.setAlignment(Pos.CENTER);
-        codeField.setStyle("-fx-font-size: 20px; -fx-font-weight: bold;");
+        boolean dark = UITheme.isDark();
+        String defaultBoxStyle = dark
+            ? "-fx-background-color: #121318; -fx-background-radius: 10; -fx-border-color: #FFFFFF; -fx-border-width: 1.5; -fx-border-radius: 10; -fx-text-fill: #FFFFFF; -fx-font-size: 20px; -fx-font-weight: bold; -fx-padding: 0;"
+            : "-fx-background-color: #FFFFFF; -fx-background-radius: 10; -fx-border-color: #111111; -fx-border-width: 1.5; -fx-border-radius: 10; -fx-text-fill: #111111; -fx-font-size: 20px; -fx-font-weight: bold; -fx-padding: 0;";
+        String errorBoxStyle = dark
+            ? "-fx-background-color: #121318; -fx-background-radius: 10; -fx-border-color: #FF453A; -fx-border-width: 1.8; -fx-border-radius: 10; -fx-text-fill: #FF453A; -fx-font-size: 20px; -fx-font-weight: bold; -fx-padding: 0;"
+            : "-fx-background-color: #FFFFFF; -fx-background-radius: 10; -fx-border-color: #FF453A; -fx-border-width: 1.8; -fx-border-radius: 10; -fx-text-fill: #FF453A; -fx-font-size: 20px; -fx-font-weight: bold; -fx-padding: 0;";
+
+        TextField[] codeBoxes = new TextField[6];
+        javafx.scene.layout.HBox codeRow = new javafx.scene.layout.HBox(8);
+        codeRow.setAlignment(Pos.CENTER);
 
         Label statusLbl = new Label();
         statusLbl.setWrapText(true);
@@ -41,13 +48,86 @@ public final class VerifyEmailView extends StackPane {
         verifyBtn.getStyleClass().add("primary-btn");
         verifyBtn.setMaxWidth(Double.MAX_VALUE);
 
+        Runnable resetErrorStyle = () -> {
+            for (TextField box : codeBoxes) {
+                box.setStyle(defaultBoxStyle);
+            }
+            statusLbl.setVisible(false);
+            statusLbl.setManaged(false);
+        };
+
+        Runnable showInvalidCode = () -> {
+            for (TextField box : codeBoxes) {
+                box.setStyle(errorBoxStyle);
+            }
+            statusLbl.setText("Invalid code");
+            statusLbl.setStyle("-fx-text-fill: #FF453A; -fx-font-size: 13px; -fx-font-weight: bold;");
+            statusLbl.setVisible(true);
+            statusLbl.setManaged(true);
+        };
+
+        final boolean[] updatingBoxes = {false};
+        for (int i = 0; i < 6; i++) {
+            final int idx = i;
+            TextField box = new TextField();
+            box.setPrefWidth(46);
+            box.setMinWidth(46);
+            box.setMaxWidth(46);
+            box.setPrefHeight(52);
+            box.setAlignment(Pos.CENTER);
+            box.setStyle(defaultBoxStyle);
+
+            box.textProperty().addListener((obs, oldVal, newVal) -> {
+                if (updatingBoxes[0]) return;
+                updatingBoxes[0] = true;
+                try {
+                    resetErrorStyle.run();
+                    String digits = newVal == null ? "" : newVal.replaceAll("\\D", "");
+                    if (digits.length() > 1) {
+                        for (int j = 0; j < 6 && j < digits.length(); j++) {
+                            codeBoxes[j].setText(String.valueOf(digits.charAt(j)));
+                        }
+                        int target = Math.min(5, digits.length() - 1);
+                        codeBoxes[target].requestFocus();
+                        codeBoxes[target].positionCaret(1);
+                    } else if (digits.length() == 1) {
+                        box.setText(digits);
+                        if (idx < 5) {
+                            codeBoxes[idx + 1].requestFocus();
+                            codeBoxes[idx + 1].selectAll();
+                        }
+                    } else {
+                        box.setText("");
+                    }
+                } finally {
+                    updatingBoxes[0] = false;
+                }
+            });
+
+            box.setOnKeyPressed(ev -> {
+                if (ev.getCode() == javafx.scene.input.KeyCode.BACK_SPACE) {
+                    if ((box.getText() == null || box.getText().isEmpty()) && idx > 0) {
+                        codeBoxes[idx - 1].clear();
+                        codeBoxes[idx - 1].requestFocus();
+                    }
+                } else if (ev.getCode() == javafx.scene.input.KeyCode.ENTER) {
+                    verifyBtn.fire();
+                }
+            });
+
+            codeBoxes[i] = box;
+            codeRow.getChildren().add(box);
+        }
+
         verifyBtn.setOnAction(e -> {
-            String code = codeField.getText() == null ? "" : codeField.getText().trim();
+            StringBuilder sb = new StringBuilder();
+            for (TextField box : codeBoxes) {
+                String t = box.getText();
+                if (t != null) sb.append(t.trim());
+            }
+            String code = sb.toString();
             if (code.length() != 6) {
-                statusLbl.setText("Please enter the 6-digit code from your email.");
-                statusLbl.setStyle("-fx-text-fill: #FF453A; -fx-font-size: 12px;");
-                statusLbl.setVisible(true);
-                statusLbl.setManaged(true);
+                showInvalidCode.run();
                 return;
             }
             verifyBtn.setDisable(true);
@@ -62,20 +142,14 @@ public final class VerifyEmailView extends StackPane {
                             user.verified = true;
                             onVerified.accept(user);
                         } else {
-                            statusLbl.setText("Invalid or expired verification code.");
-                            statusLbl.setStyle("-fx-text-fill: #FF453A; -fx-font-size: 12px;");
-                            statusLbl.setVisible(true);
-                            statusLbl.setManaged(true);
+                            showInvalidCode.run();
                         }
                     });
                 } catch (Exception ex) {
                     Platform.runLater(() -> {
                         verifyBtn.setDisable(false);
                         verifyBtn.setText("Verify & Enter Waylink");
-                        statusLbl.setText(ex.getMessage());
-                        statusLbl.setStyle("-fx-text-fill: #FF453A; -fx-font-size: 12px;");
-                        statusLbl.setVisible(true);
-                        statusLbl.setManaged(true);
+                        showInvalidCode.run();
                     });
                 }
             }).start();
@@ -113,7 +187,7 @@ public final class VerifyEmailView extends StackPane {
         backBtn.setStyle("-fx-text-fill: #8E92A4;");
         backBtn.setOnAction(e -> onBackToWelcome.run());
 
-        VBox card = new VBox(14, logo, title, info, codeField, statusLbl, verifyBtn, resendBtn, backBtn);
+        VBox card = new VBox(14, logo, title, info, codeRow, statusLbl, verifyBtn, resendBtn, backBtn);
         card.getStyleClass().add("login-card");
         card.setAlignment(Pos.CENTER);
         card.setPadding(new Insets(32, 34, 26, 34));

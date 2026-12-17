@@ -7,7 +7,7 @@
     -text-primary: #F5F5F7;
     -text-secondary: #9CA3AF;
     -border-color: #2C2F3D;
-    -fx-background-color: #121318;
+    -fx-background-color: transparent;
 }
 
 /* ==================== LIGHT THEME VARIABLES ==================== */
@@ -533,13 +533,66 @@
     -fx-text-fill: -accent-blue;
 }
 
-/* Clean ScrollPane */
+/* Clean ScrollPane & Themed ScrollBars (Light + Dark) */
 .scroll-pane {
     -fx-background-color: transparent;
     -fx-background: transparent;
 }
 .scroll-pane > .viewport {
     -fx-background-color: transparent;
+}
+.scroll-pane > .corner {
+    -fx-background-color: transparent;
+}
+
+.app-root .scroll-bar:vertical,
+.app-root .scroll-bar:horizontal {
+    -fx-background-color: #F4F4F5;
+    -fx-pref-width: 10px;
+    -fx-pref-height: 10px;
+}
+
+.app-root .scroll-bar .track {
+    -fx-background-color: #F4F4F5;
+    -fx-background-radius: 6;
+}
+
+.app-root .scroll-bar .thumb {
+    -fx-background-color: #C4C4CC;
+    -fx-background-radius: 6;
+}
+
+.app-root .scroll-bar .thumb:hover {
+    -fx-background-color: #9CA3AF;
+}
+
+.app-root .scroll-bar .increment-button,
+.app-root .scroll-bar .decrement-button {
+    -fx-background-color: transparent;
+    -fx-padding: 0;
+}
+
+.app-root .scroll-bar .increment-arrow,
+.app-root .scroll-bar .decrement-arrow {
+    -fx-shape: "";
+    -fx-padding: 0;
+}
+
+.app-root.dark-theme .scroll-bar:vertical,
+.app-root.dark-theme .scroll-bar:horizontal {
+    -fx-background-color: #181920;
+}
+
+.app-root.dark-theme .scroll-bar .track {
+    -fx-background-color: #181920;
+}
+
+.app-root.dark-theme .scroll-bar .thumb {
+    -fx-background-color: #3A3D4A;
+}
+
+.app-root.dark-theme .scroll-bar .thumb:hover {
+    -fx-background-color: #52566A;
 }
 
 /* ==================== DIALOGS & POPUPS (Light + Dark) ==================== */
@@ -665,9 +718,59 @@
 
 .emoji-picker-box {
     -fx-background-color: -bg-primary;
-    -fx-border-color: -border-color;
-    -fx-border-radius: 12;
-    -fx-background-radius: 12;
+    -fx-border-width: 0;
+    -fx-background-radius: 14;
+    -fx-effect: dropshadow(gaussian, rgba(0, 0, 0, 0.24), 16, 0, 0, 4);
+}
+
+.app-root .waylink-wordmark-way {
+    -fx-text-fill: #121318;
+}
+
+.app-root.dark-theme .waylink-wordmark-way,
+.login-bg .waylink-wordmark-way {
+    -fx-text-fill: #F5F5F7;
+}
+
+.login-bg.light-auth {
+    -bg-primary: #FFFFFF;
+    -bg-secondary: #F4F4F5;
+    -text-primary: #111111;
+    -text-secondary: #52525B;
+    -border-color: #D4D4D8;
+    -fx-background-color: radial-gradient(center 50% 35%, radius 75%, #EDE9FE, #F4F4F5);
+}
+
+.login-bg.light-auth .label,
+.login-bg.light-auth .login-title,
+.login-bg.light-auth .waylink-wordmark-way {
+    -fx-text-fill: #121318;
+}
+
+.login-bg.light-auth .login-subtitle {
+    -fx-text-fill: #52525B;
+}
+
+.login-bg.light-auth .login-card {
+    -fx-background-color: #FFFFFF;
+    -fx-border-color: #E4E4E7;
+}
+
+.login-bg.light-auth .login-field {
+    -fx-background-color: #F4F4F5;
+    -fx-border-color: #D4D4D8;
+    -fx-text-fill: #111111;
+    -fx-prompt-text-fill: #707579;
+}
+
+.login-bg.light-auth .combo-box .list-cell {
+    -fx-text-fill: #111111;
+    -fx-background-color: #F4F4F5;
+}
+
+.login-bg.light-auth .secondary-btn {
+    -fx-background-color: #EDE9FE;
+    -fx-text-fill: #6415D5;
 }
 
 .emoji-cat-btn {

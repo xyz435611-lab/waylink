@@ -86,6 +86,7 @@ public final class ChatView extends BorderPane {
 
     public void setDarkMode(boolean darkMode) {
         this.darkMode = darkMode;
+        refreshAllViews();
     }
 
     public void setUse24HourFormat(boolean use24Hour) {
@@ -104,6 +105,10 @@ public final class ChatView extends BorderPane {
     }
 
     public void refreshAllViews() {
+        if (activeThread != null && activeThread.contact.blocked) {
+            activeThread = null;
+            showNewChatScreen();
+        }
         refreshRecentChats();
         if (!showingNewChatPicker && activeThread != null) {
             rightPane.getChildren().setAll(buildConversationPane(activeThread));
@@ -392,6 +397,7 @@ public final class ChatView extends BorderPane {
         String query = searchField.getText() == null ? "" : searchField.getText().trim().toLowerCase();
 
         List<Models.ChatThread> filtered = threads.stream()
+            .filter(t -> !t.contact.blocked)
             .filter(t -> query.isEmpty()
                 || t.contact.getFullName().toLowerCase().contains(query)
                 || t.getLastMessagePreview().toLowerCase().contains(query))
@@ -426,16 +432,29 @@ public final class ChatView extends BorderPane {
             HBox topLine = new HBox(6, name, topSpacer, time);
             topLine.setAlignment(Pos.CENTER_LEFT);
 
-            Label preview = new Label(thread.getLastMessagePreview());
-            if (thread.contact.typing) {
-                preview.setStyle("-fx-font-size: 13px; -fx-text-fill: #27E85A; -fx-font-style: italic;");
+            String previewText = thread.getLastMessagePreview();
+            Node previewNode;
+            if (!thread.contact.typing && EmojiUtil.containsEmoji(previewText)) {
+                Color subColor = darkMode ? Color.web("#9CA3AF") : Color.web("#52525B");
+                javafx.scene.text.TextFlow pf = EmojiUtil.buildMessageFlow(previewText, 13, subColor, 180);
+                pf.setMaxWidth(180);
+                pf.setMaxHeight(20);
+                Rectangle clip = new Rectangle(180, 20);
+                pf.setClip(clip);
+                previewNode = pf;
             } else {
-                preview.getStyleClass().add("row-subtitle");
+                Label preview = new Label(previewText);
+                if (thread.contact.typing) {
+                    preview.setStyle("-fx-font-size: 13px; -fx-text-fill: #27E85A; -fx-font-style: italic;");
+                } else {
+                    preview.getStyleClass().add("row-subtitle");
+                }
+                preview.setMaxWidth(175);
+                preview.setEllipsisString("...");
+                previewNode = preview;
             }
-            preview.setMaxWidth(175);
-            preview.setEllipsisString("...");
 
-            HBox bottomLine = new HBox(6, preview);
+            HBox bottomLine = new HBox(6, previewNode);
             bottomLine.setAlignment(Pos.CENTER_LEFT);
 
             if (thread.unreadCount > 0) {
@@ -483,7 +502,8 @@ public final class ChatView extends BorderPane {
         List<CheckBox> checks = new ArrayList<>();
         for (Models.Contact c : contacts) {
             if (!c.isGroup) {
-                CheckBox cb = new CheckBox(c.getFullName() + " (" + c.username + ")");
+                String cleanUname = c.username == null ? "" : c.username.replace("@", "").trim();
+                CheckBox cb = new CheckBox(cleanUname.isEmpty() ? c.getFullName() : c.getFullName() + " (" + cleanUname + ")");
                 cb.setUserData(c.id);
                 checks.add(cb);
                 membersBox.getChildren().add(cb);
@@ -565,10 +585,13 @@ public final class ChatView extends BorderPane {
         addStatus.setVisible(false);
         addStatus.setManaged(false);
 
+        List<Models.Contact> availableContacts = contacts.stream()
+            .filter(c -> !c.blocked)
+            .collect(Collectors.toList());
         ComboBox<Models.Contact> picker = new ComboBox<>();
-        picker.getItems().addAll(contacts);
+        picker.getItems().addAll(availableContacts);
         picker.setMaxWidth(Double.MAX_VALUE);
-        picker.setPromptText(contacts.isEmpty() ? "Add a contact above first" : "Select a contact...");
+        picker.setPromptText(availableContacts.isEmpty() ? "Add a contact above first" : "Select a contact...");
         picker.setCellFactory(lv -> new ListCell<>() {
             @Override
             protected void updateItem(Models.Contact item, boolean empty) {
@@ -580,10 +603,10 @@ public final class ChatView extends BorderPane {
             @Override
             protected void updateItem(Models.Contact item, boolean empty) {
                 super.updateItem(item, empty);
-                setText(empty || item == null ? (contacts.isEmpty() ? "No contacts added yet" : "Select a contact...") : item.getFullName());
+                setText(empty || item == null ? (availableContacts.isEmpty() ? "No contacts added yet" : "Select a contact...") : item.getFullName());
             }
         });
-        if (!contacts.isEmpty()) picker.getSelectionModel().selectFirst();
+        if (!availableContacts.isEmpty()) picker.getSelectionModel().selectFirst();
 
         addBtn.setOnAction(e -> {
             String query = lookupField.getText() == null ? "" : lookupField.getText().trim();
@@ -735,9 +758,20 @@ public final class ChatView extends BorderPane {
         }
 
         if (thread.pinnedPreview != null && !thread.pinnedPreview.isEmpty()) {
-            Label pinLbl = new Label("Pinned: " + thread.pinnedPreview);
-            pinLbl.getStyleClass().add("row-subtitle");
-            pinLbl.setMaxWidth(420);
+            Node pinNode;
+            if (EmojiUtil.containsEmoji(thread.pinnedPreview)) {
+                Color subColor = darkMode ? Color.web("#9CA3AF") : Color.web("#52525B");
+                javafx.scene.text.TextFlow pf = EmojiUtil.buildMessageFlow("Pinned: " + thread.pinnedPreview, 13, subColor, 420);
+                pf.setMaxWidth(420);
+                pf.setMaxHeight(22);
+                pf.setClip(new Rectangle(420, 22));
+                pinNode = pf;
+            } else {
+                Label pinLbl = new Label("Pinned: " + thread.pinnedPreview);
+                pinLbl.getStyleClass().add("row-subtitle");
+                pinLbl.setMaxWidth(420);
+                pinNode = pinLbl;
+            }
             Region psp = new Region();
             HBox.setHgrow(psp, Priority.ALWAYS);
             Button unpinBtn = new Button("\u2715");
@@ -748,7 +782,7 @@ public final class ChatView extends BorderPane {
                 if (socketClient != null) socketClient.sendPin(currentUserEmail, thread.contact.id, "");
                 rightPane.getChildren().setAll(buildConversationPane(thread));
             });
-            HBox pinBar = new HBox(8, Icons.svg(Icons.PIN, 15, Color.web("#27E85A")), pinLbl, psp, unpinBtn);
+            HBox pinBar = new HBox(8, Icons.svg(Icons.PIN, 15, Color.web("#27E85A")), pinNode, psp, unpinBtn);
             pinBar.getStyleClass().add("pinned-banner");
             pinBar.setAlignment(Pos.CENTER_LEFT);
             pinBar.setStyle("-fx-cursor: hand;");
@@ -778,18 +812,78 @@ public final class ChatView extends BorderPane {
         attachBtn.getStyleClass().add("icon-btn");
         attachBtn.setTooltip(new Tooltip("Send Image, Video, Music, or Document"));
 
+        javafx.scene.text.Font inputFont = javafx.scene.text.Font.font("Segoe UI", 14);
         TextField input = new TextField();
+        input.setFont(inputFont);
         input.setPromptText(thread.privateMode ? "Private message..." : "Message");
         input.getStyleClass().add("composer-input");
-        HBox.setHgrow(input, Priority.ALWAYS);
+        input.setStyle("-fx-padding: 4 8 4 8;");
+
+        HBox emojiOverlay = new HBox(0);
+        emojiOverlay.setAlignment(Pos.CENTER_LEFT);
+        emojiOverlay.setPadding(new Insets(4, 8, 4, 8));
+        emojiOverlay.setMouseTransparent(true);
+        emojiOverlay.setVisible(false);
+
+        StackPane inputStack = new StackPane(emojiOverlay, input);
+        inputStack.setAlignment(Pos.CENTER_LEFT);
+        HBox.setHgrow(inputStack, Priority.ALWAYS);
+        javafx.scene.shape.Rectangle inputClip = new javafx.scene.shape.Rectangle();
+        inputClip.widthProperty().bind(inputStack.widthProperty());
+        inputClip.heightProperty().bind(inputStack.heightProperty());
+        emojiOverlay.setClip(inputClip);
+
+        Runnable syncEmojiOverlay = () -> {
+            String txt = input.getText();
+            if (txt != null && EmojiUtil.containsEmoji(txt)) {
+                Color txtColor = darkMode ? Color.web("#F5F5F7") : Color.web("#111111");
+                java.util.List<javafx.scene.Node> nodes = new java.util.ArrayList<>();
+                for (Object[] seg : EmojiUtil.segment(txt)) {
+                    if ((int) seg[0] == 0) {
+                        javafx.scene.text.Text t = new javafx.scene.text.Text((String) seg[1]);
+                        t.setFont(inputFont);
+                        t.setFill(txtColor);
+                        nodes.add(t);
+                    } else {
+                        String token = (String) seg[1];
+                        javafx.scene.text.Text probe = new javafx.scene.text.Text(token);
+                        probe.setFont(inputFont);
+                        double w = probe.getLayoutBounds().getWidth();
+                        double h = probe.getLayoutBounds().getHeight();
+                        double imgSize = 16;
+                        ImageView iv = new ImageView(EmojiUtil.image(token, imgSize));
+                        iv.setFitWidth(imgSize);
+                        iv.setFitHeight(imgSize);
+                        iv.setPreserveRatio(true);
+                        StackPane cell = new StackPane(iv);
+                        cell.setAlignment(Pos.CENTER);
+                        cell.setMinWidth(w);
+                        cell.setPrefWidth(w);
+                        cell.setMaxWidth(w);
+                        cell.setMinHeight(h);
+                        cell.setPrefHeight(h);
+                        cell.setMaxHeight(h);
+                        nodes.add(cell);
+                    }
+                }
+                emojiOverlay.getChildren().setAll(nodes);
+                emojiOverlay.setVisible(true);
+                input.setStyle("-fx-padding: 4 8 4 8; -fx-background-color: transparent; -fx-text-fill: transparent; -fx-prompt-text-fill: transparent; -fx-highlight-text-fill: transparent; -fx-highlight-fill: rgba(100, 21, 213, 0.35);");
+            } else {
+                emojiOverlay.getChildren().clear();
+                emojiOverlay.setVisible(false);
+                input.setStyle("-fx-padding: 4 8 4 8;");
+            }
+        };
+        input.textProperty().addListener((obs, o, n) -> syncEmojiOverlay.run());
 
         ContextMenu inputMenu = new ContextMenu();
         MenuItem miCut = new MenuItem("Cut");
-        miCut.setOnAction(e -> input.cut());
+        miCut.setOnAction(e -> { input.cut(); syncEmojiOverlay.run(); });
         MenuItem miCopy = new MenuItem("Copy");
         miCopy.setOnAction(e -> input.copy());
         MenuItem miPaste = new MenuItem("Paste");
-        miPaste.setOnAction(e -> input.paste());
+        miPaste.setOnAction(e -> { input.paste(); syncEmojiOverlay.run(); });
         MenuItem miAll = new MenuItem("Select All");
         miAll.setOnAction(e -> input.selectAll());
         inputMenu.getItems().addAll(miCut, miCopy, miPaste, new SeparatorMenuItem(), miAll);
@@ -801,9 +895,10 @@ public final class ChatView extends BorderPane {
         emojiBtn.setOnAction(e -> EmojiPicker.show(emojiBtn, darkMode, em -> {
             input.appendText(em);
             input.requestFocus();
+            input.positionCaret(input.getText().length());
         }));
 
-        HBox inputWrap = new HBox(6, input, emojiBtn);
+        HBox inputWrap = new HBox(6, inputStack, emojiBtn);
         inputWrap.getStyleClass().add("composer-input-wrap");
         inputWrap.setAlignment(Pos.CENTER_LEFT);
         HBox.setHgrow(inputWrap, Priority.ALWAYS);
@@ -1088,7 +1183,7 @@ public final class ChatView extends BorderPane {
         bubble.setMaxWidth(360);
 
         if (thread.contact.isGroup && !msg.outgoing && msg.senderName != null && !msg.senderName.isBlank()) {
-            Label sLbl = new Label(msg.senderName);
+            Label sLbl = new Label(cleanSenderUsername(msg.senderName));
             sLbl.setStyle("-fx-font-size: 11px; -fx-font-weight: bold; -fx-text-fill: #27E85A;");
             bubble.getChildren().add(sLbl);
         }
@@ -1139,6 +1234,8 @@ public final class ChatView extends BorderPane {
         }
 
         if (msg.text != null && !msg.text.isEmpty()) {
+            boolean hasEmoji = EmojiUtil.containsEmoji(msg.text);
+
             TextArea body = new TextArea(msg.text);
             body.getStyleClass().add("bubble-selectable");
             body.setEditable(false);
@@ -1146,15 +1243,19 @@ public final class ChatView extends BorderPane {
 
             javafx.scene.text.Text measurer = new javafx.scene.text.Text(msg.text);
             measurer.setFont(javafx.scene.text.Font.font("Segoe UI", 14));
-            double textW = Math.min(330, Math.max(40, measurer.getLayoutBounds().getWidth() + 14));
+            double textW = Math.min(330, Math.max(40, measurer.getLayoutBounds().getWidth() + (hasEmoji ? 24 : 14)));
             measurer.setWrappingWidth(textW - 8);
-            double textH = Math.max(22, measurer.getLayoutBounds().getHeight() + 6);
+            double textH = Math.max(24, measurer.getLayoutBounds().getHeight() + (hasEmoji ? 10 : 6));
             body.setPrefWidth(textW);
             body.setMinWidth(textW);
             body.setMaxWidth(336);
             body.setPrefHeight(textH);
             body.setMinHeight(textH);
-            body.setMaxHeight(textH + 4);
+            body.setMaxHeight(textH + 6);
+
+            if (hasEmoji) {
+                body.setStyle("-fx-text-fill: transparent; -fx-highlight-text-fill: transparent; -fx-highlight-fill: rgba(100, 21, 213, 0.35);");
+            }
 
             body.focusedProperty().addListener((obs, wasFocused, isNowFocused) -> {
                 if (!isNowFocused) body.deselect();
@@ -1205,7 +1306,16 @@ public final class ChatView extends BorderPane {
             textCtx.getItems().addAll(tCopy, tAll, new SeparatorMenuItem(), tFwd, tPin);
             body.setContextMenu(textCtx);
 
-            bubble.getChildren().add(body);
+            if (hasEmoji) {
+                Color txtColor = darkMode ? Color.web("#F5F5F7") : Color.web("#111111");
+                javafx.scene.text.TextFlow flow = EmojiUtil.buildMessageFlow(msg.text, 14, txtColor, textW - 4);
+                flow.setMouseTransparent(true);
+                StackPane textStack = new StackPane(flow, body);
+                textStack.setAlignment(Pos.TOP_LEFT);
+                bubble.getChildren().add(textStack);
+            } else {
+                bubble.getChildren().add(body);
+            }
         }
 
         String formattedTime = Models.formatTime(msg.timestamp, use24HourFormat);
@@ -1347,6 +1457,20 @@ public final class ChatView extends BorderPane {
         try {
             if (Desktop.isDesktopSupported()) Desktop.getDesktop().browse(java.net.URI.create(url));
         } catch (Exception ignored) {}
+    }
+
+    private String cleanSenderUsername(String raw) {
+        if (raw == null) return "";
+        for (Models.Contact c : contacts) {
+            if (!c.isGroup && (c.id.equalsIgnoreCase(raw) || c.username.equalsIgnoreCase(raw) || c.getFullName().equalsIgnoreCase(raw))) {
+                String u = c.username == null ? "" : c.username.replace("@", "").trim();
+                return u.isEmpty() ? c.getFullName() : u;
+            }
+        }
+        String s = raw.trim();
+        if (s.startsWith("@")) s = s.substring(1);
+        int at = s.indexOf('@');
+        return at > 0 ? s.substring(0, at) : s;
     }
 
     private void showCallAlert(Models.Contact contact, boolean video) {

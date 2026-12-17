@@ -148,6 +148,7 @@ public final class ContactsView extends BorderPane {
         String q = searchField.getText() == null ? "" : searchField.getText().trim().toLowerCase();
 
         List<Models.Contact> filtered = contacts.stream()
+            .filter(c -> !c.blocked)
             .filter(c -> q.isEmpty() || c.getFullName().toLowerCase().contains(q) || c.username.toLowerCase().contains(q))
             .collect(Collectors.toList());
 
@@ -264,8 +265,14 @@ public final class ContactsView extends BorderPane {
             c.blocked = !c.blocked;
             if (c.blocked) CloudSession.blockUser(currentUserEmail, c.id);
             else CloudSession.unblockUser(currentUserEmail, c.id);
+            refreshList();
             if (onBlockChanged != null) onBlockChanged.run();
-            rightPane.getChildren().setAll(buildInfoView(c));
+            if (c.blocked) {
+                selectedContact = null;
+                showEmptyState();
+            } else {
+                rightPane.getChildren().setAll(buildInfoView(c));
+            }
         });
         VBox blockCard = new VBox(blockBtn);
         blockCard.getStyleClass().add("card-group");

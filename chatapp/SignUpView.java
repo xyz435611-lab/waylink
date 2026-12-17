@@ -18,6 +18,7 @@ public final class SignUpView extends StackPane {
 
     public SignUpView(Consumer<Models.UserProfile> onSignedUpNeedsVerify, Runnable onBackToWelcome) {
         getStyleClass().add("login-bg");
+        if (!UITheme.isDark()) getStyleClass().add("light-auth");
 
         Node logo = Icons.waylinkLogo(54, true);
         Label title = new Label("Create Waylink Account");
@@ -49,6 +50,7 @@ public final class SignUpView extends StackPane {
         PasswordField passField = new PasswordField();
         passField.setPromptText("Min 8 chars, upper, lower, digit, symbol");
         passField.getStyleClass().add("login-field");
+        StackPane passWrap = Icons.passwordFieldWithToggle(passField, UITheme.isDark());
 
         Label strengthLbl = new Label("Password must be 8+ chars with upper, lower, number & symbol");
         strengthLbl.setStyle("-fx-font-size: 11px; -fx-text-fill: #8E92A4;");
@@ -158,7 +160,7 @@ public final class SignUpView extends StackPane {
         VBox form = new VBox(8,
             avatarRow,
             lbl("Email"), emailField,
-            lbl("Password"), passField, strengthLbl,
+            lbl("Password"), passWrap, strengthLbl,
             lbl("Username"), usernameField,
             lbl("Contact Number (Country & Phone)"), phoneRow,
             lbl("Bio"), bioField,

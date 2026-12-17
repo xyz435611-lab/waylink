@@ -90,33 +90,81 @@ public final class SettingsView extends BorderPane {
         profileGroup.getStyleClass().add("card-group");
 
         // Feature Group
-        VBox featureGroup = new VBox(
-            settingRow(Icons.settingsBadgeIcon(Icons.BOOKMARK, Color.web("#6415D5")), "Saved Messages", null,
-                () -> showSimpleDetail("Saved Messages", "Forward messages or store personal notes and files here.")),
-            settingRow(Icons.settingsBadgeIcon(Icons.CALL, Color.web("#27E85A")), "Recent Calls", null,
-                () -> showSimpleDetail("Recent Calls", "Your recent voice and video calls appear here.")),
-            settingRow(Icons.settingsBadgeIcon(Icons.STICKER, Color.web("#6415D5")), "Stickers", "15",
-                () -> showSimpleDetail("Stickers", "15 sticker packs installed and synced across devices."))
+        record SettingItem(String keywords, HBox row) {}
+        java.util.List<SettingItem> featureItems = java.util.List.of(
+            new SettingItem("saved messages notes files", settingRow(Icons.settingsBadgeIcon(Icons.BOOKMARK, Color.web("#6415D5")), "Saved Messages", null,
+                () -> showSimpleDetail("Saved Messages", "Forward messages or store personal notes and files here."))),
+            new SettingItem("recent calls voice video", settingRow(Icons.settingsBadgeIcon(Icons.CALL, Color.web("#27E85A")), "Recent Calls", null,
+                () -> showSimpleDetail("Recent Calls", "Your recent voice and video calls appear here."))),
+            new SettingItem("stickers packs", settingRow(Icons.settingsBadgeIcon(Icons.STICKER, Color.web("#6415D5")), "Stickers", "15",
+                () -> showSimpleDetail("Stickers", "15 sticker packs installed and synced across devices.")))
         );
-        featureGroup.getStyleClass().add("card-group");
 
         // Preferences Group
-        VBox prefsGroup = new VBox(
-            settingRow(Icons.settingsBadgeIcon(Icons.BELL, Color.web("#FF453A")), "Notifications and Sounds", null,
-                this::showNotificationsDetail),
-            settingRow(Icons.settingsBadgeIcon(Icons.LOCK, Color.web("#6415D5")), "Privacy and Security", null,
-                this::showPrivacyDetail),
-            settingRow(Icons.settingsBadgeIcon(Icons.BLOCK, Color.web("#FF453A")), "Blocked Users", null,
-                this::showBlockedUsersDetail),
-            settingRow(Icons.settingsBadgeIcon(Icons.STORAGE, Color.web("#27E85A")), "Data and Storage", null,
-                () -> showSimpleDetail("Data and Storage", "Auto-download media: Wi-Fi & Cellular")),
-            settingRow(Icons.settingsBadgeIcon(Icons.BRUSH, Color.web("#6415D5")), "Appearance & Time Format", null,
-                this::showAppearanceDetail)
+        java.util.List<SettingItem> prefItems = java.util.List.of(
+            new SettingItem("notifications sounds alerts", settingRow(Icons.settingsBadgeIcon(Icons.BELL, Color.web("#FF453A")), "Notifications and Sounds", null,
+                this::showNotificationsDetail)),
+            new SettingItem("privacy security 2-step verification phone online", settingRow(Icons.settingsBadgeIcon(Icons.LOCK, Color.web("#6415D5")), "Privacy and Security", null,
+                this::showPrivacyDetail)),
+            new SettingItem("blocked users unblock block", settingRow(Icons.settingsBadgeIcon(Icons.BLOCK, Color.web("#FF453A")), "Blocked Users", null,
+                this::showBlockedUsersDetail)),
+            new SettingItem("data storage media cache", settingRow(Icons.settingsBadgeIcon(Icons.STORAGE, Color.web("#27E85A")), "Data and Storage", null,
+                () -> showSimpleDetail("Data and Storage", "Auto-download media: Wi-Fi & Cellular"))),
+            new SettingItem("appearance dark mode light theme time format 24-hour 12-hour clock", settingRow(Icons.settingsBadgeIcon(Icons.BRUSH, Color.web("#6415D5")), "Appearance & Time Format", null,
+                this::showAppearanceDetail))
         );
+
+        VBox featureGroup = new VBox();
+        featureGroup.getStyleClass().add("card-group");
+        VBox prefsGroup = new VBox();
         prefsGroup.getStyleClass().add("card-group");
 
-        VBox settingsGroupsBox = new VBox(16, profileGroup, featureGroup, prefsGroup);
+        VBox settingsGroupsBox = new VBox(16);
         settingsGroupsBox.setPadding(new Insets(0, 0, 20, 0));
+
+        Runnable applyFilter = () -> {
+            String q = searchField.getText() == null ? "" : searchField.getText().trim().toLowerCase();
+            settingsGroupsBox.getChildren().clear();
+
+            boolean showProfile = q.isEmpty()
+                || currentUser.getFullName().toLowerCase().contains(q)
+                || currentUser.username.toLowerCase().contains(q)
+                || currentUser.phone.toLowerCase().contains(q)
+                || "profile account edit".contains(q);
+            if (showProfile) {
+                settingsGroupsBox.getChildren().add(profileGroup);
+            }
+
+            featureGroup.getChildren().clear();
+            for (SettingItem item : featureItems) {
+                if (q.isEmpty() || item.keywords().contains(q)) {
+                    featureGroup.getChildren().add(item.row());
+                }
+            }
+            if (!featureGroup.getChildren().isEmpty()) {
+                settingsGroupsBox.getChildren().add(featureGroup);
+            }
+
+            prefsGroup.getChildren().clear();
+            for (SettingItem item : prefItems) {
+                if (q.isEmpty() || item.keywords().contains(q)) {
+                    prefsGroup.getChildren().add(item.row());
+                }
+            }
+            if (!prefsGroup.getChildren().isEmpty()) {
+                settingsGroupsBox.getChildren().add(prefsGroup);
+            }
+
+            if (settingsGroupsBox.getChildren().isEmpty()) {
+                Label noRes = new Label("No matching settings found.");
+                noRes.getStyleClass().add("row-subtitle");
+                noRes.setPadding(new Insets(20));
+                settingsGroupsBox.getChildren().add(noRes);
+            }
+        };
+
+        searchField.textProperty().addListener((obs, o, n) -> applyFilter.run());
+        applyFilter.run();
 
         ScrollPane scroll = new ScrollPane(settingsGroupsBox);
         scroll.setFitToWidth(true);
@@ -168,38 +216,17 @@ public final class SettingsView extends BorderPane {
             showAppearanceDetail();
         });
 
-        Label timeLbl = new Label("Time Format");
-        timeLbl.getStyleClass().add("row-title");
-        timeLbl.setStyle("-fx-font-size: 14px;");
-
-        ToggleGroup timeGroup = new ToggleGroup();
-        RadioButton rb12 = new RadioButton("12-Hour (e.g. 1:45 PM) — Default");
-        rb12.setToggleGroup(timeGroup);
-        rb12.getStyleClass().add("row-title");
-        rb12.setStyle("-fx-font-weight: normal;");
-
-        RadioButton rb24 = new RadioButton("24-Hour (e.g. 13:45)");
-        rb24.setToggleGroup(timeGroup);
-        rb24.getStyleClass().add("row-title");
-        rb24.setStyle("-fx-font-weight: normal;");
-
-        if (use24Hour) rb24.setSelected(true);
-        else rb12.setSelected(true);
-
-        timeGroup.selectedToggleProperty().addListener((obs, o, n) -> {
-            use24Hour = (n == rb24);
+        ToggleSwitch timeToggle = new ToggleSwitch("24-Hour Time Format", use24Hour);
+        timeToggle.setOnToggle(val -> {
+            use24Hour = val;
             onToggle24Hour.accept(use24Hour);
         });
 
-        VBox themeGroup = new VBox(darkToggle);
-        themeGroup.getStyleClass().add("card-group");
-        themeGroup.setPadding(new Insets(14, 16, 14, 16));
+        VBox appearanceGroup = new VBox(12, darkToggle, new Separator(), timeToggle);
+        appearanceGroup.getStyleClass().add("card-group");
+        appearanceGroup.setPadding(new Insets(14, 16, 14, 16));
 
-        VBox clockGroup = new VBox(10, timeLbl, rb12, rb24);
-        clockGroup.getStyleClass().add("card-group");
-        clockGroup.setPadding(new Insets(14, 16, 14, 16));
-
-        card.getChildren().addAll(title, desc, themeGroup, clockGroup);
+        card.getChildren().addAll(title, desc, appearanceGroup);
         setRightCard(card);
     }
 
