@@ -22,10 +22,33 @@ public final class VerifyEmailView extends StackPane {
         Label title = new Label("Verify Your Email");
         title.getStyleClass().add("login-title");
 
-        Label info = new Label("We sent a 6-digit verification code to:\n" + user.email);
+        Label info = new Label("Confirm your email address to receive your 6-digit verification code:");
         info.getStyleClass().add("login-subtitle");
         info.setWrapText(true);
         info.setAlignment(Pos.CENTER);
+
+        TextField emailBox = new TextField(user.email == null ? "" : user.email);
+        emailBox.setPromptText("you@gmail.com");
+        emailBox.getStyleClass().add("login-field");
+        emailBox.setEditable(false);
+
+        Label emailStatusLbl = new Label();
+        emailStatusLbl.setWrapText(true);
+        emailStatusLbl.setVisible(false);
+        emailStatusLbl.setManaged(false);
+
+        Button sendVerifyBtn = new Button("Verify");
+        sendVerifyBtn.getStyleClass().add("primary-btn");
+        sendVerifyBtn.setMaxWidth(Double.MAX_VALUE);
+
+        Button emailBackBtn = new Button("\u2190 Back to Welcome");
+        emailBackBtn.getStyleClass().add("link-btn");
+        emailBackBtn.setStyle("-fx-text-fill: #8E92A4;");
+        emailBackBtn.setOnAction(e -> onBackToWelcome.run());
+
+        VBox emailStepBox = new VBox(12, emailBox, emailStatusLbl, sendVerifyBtn, emailBackBtn);
+        emailStepBox.setAlignment(Pos.CENTER);
+        emailStepBox.setMaxWidth(Double.MAX_VALUE);
 
         boolean dark = UITheme.isDark();
         String defaultBoxStyle = dark
@@ -155,7 +178,7 @@ public final class VerifyEmailView extends StackPane {
             }).start();
         });
 
-        Button resendBtn = new Button("Resend Verification Code");
+        Button resendBtn = new Button("Resend Code");
         resendBtn.getStyleClass().add("secondary-btn");
         resendBtn.setMaxWidth(Double.MAX_VALUE);
         resendBtn.setOnAction(e -> {
@@ -187,7 +210,44 @@ public final class VerifyEmailView extends StackPane {
         backBtn.setStyle("-fx-text-fill: #8E92A4;");
         backBtn.setOnAction(e -> onBackToWelcome.run());
 
-        VBox card = new VBox(14, logo, title, info, codeRow, statusLbl, verifyBtn, resendBtn, backBtn);
+        VBox codeStepBox = new VBox(12, codeRow, statusLbl, verifyBtn, resendBtn, backBtn);
+        codeStepBox.setAlignment(Pos.CENTER);
+        codeStepBox.setMaxWidth(Double.MAX_VALUE);
+        codeStepBox.setVisible(false);
+        codeStepBox.setManaged(false);
+
+        sendVerifyBtn.setOnAction(e -> {
+            sendVerifyBtn.setDisable(true);
+            sendVerifyBtn.setText("Sending...");
+            emailStatusLbl.setVisible(false);
+            emailStatusLbl.setManaged(false);
+            new Thread(() -> {
+                try {
+                    CloudSession.resendCode(user.email);
+                    Platform.runLater(() -> {
+                        sendVerifyBtn.setDisable(false);
+                        sendVerifyBtn.setText("Verify");
+                        info.setText("Enter the 6-digit verification code sent to:\n" + user.email);
+                        emailStepBox.setVisible(false);
+                        emailStepBox.setManaged(false);
+                        codeStepBox.setVisible(true);
+                        codeStepBox.setManaged(true);
+                        codeBoxes[0].requestFocus();
+                    });
+                } catch (Exception ex) {
+                    Platform.runLater(() -> {
+                        sendVerifyBtn.setDisable(false);
+                        sendVerifyBtn.setText("Verify");
+                        emailStatusLbl.setText(ex.getMessage());
+                        emailStatusLbl.setStyle("-fx-text-fill: #FF453A; -fx-font-size: 12px;");
+                        emailStatusLbl.setVisible(true);
+                        emailStatusLbl.setManaged(true);
+                    });
+                }
+            }).start();
+        });
+
+        VBox card = new VBox(14, logo, title, info, emailStepBox, codeStepBox);
         card.getStyleClass().add("login-card");
         card.setAlignment(Pos.CENTER);
         card.setPadding(new Insets(32, 34, 26, 34));

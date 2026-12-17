@@ -108,7 +108,7 @@ public final class SignUpView extends StackPane {
         errorLbl.setVisible(false);
         errorLbl.setManaged(false);
 
-        Button submitBtn = new Button("Sign Up & Send Verification Email");
+        Button submitBtn = new Button("Sign Up");
         submitBtn.getStyleClass().add("primary-btn");
         submitBtn.setMaxWidth(Double.MAX_VALUE);
 
@@ -137,7 +137,7 @@ public final class SignUpView extends StackPane {
             }
 
             submitBtn.setDisable(true);
-            submitBtn.setText("Sending verification email...");
+            submitBtn.setText("Signing up...");
             errorLbl.setVisible(false);
             errorLbl.setManaged(false);
 
@@ -150,7 +150,7 @@ public final class SignUpView extends StackPane {
                 } catch (Exception ex) {
                     Platform.runLater(() -> {
                         submitBtn.setDisable(false);
-                        submitBtn.setText("Sign Up & Send Verification Email");
+                        submitBtn.setText("Sign Up");
                         showError(errorLbl, "Username or Password invalid");
                     });
                 }

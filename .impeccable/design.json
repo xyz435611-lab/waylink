@@ -1,0 +1,151 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-18T01:06:00+06:00",
+  "title": "Design System: Waylink",
+  "extensions": {
+    "colorMeta": {
+      "signal-violet": { "role": "primary", "displayName": "Signal Violet", "canonical": "#6415D5", "tonalRamp": ["#1C063D", "#2E0A66", "#451096", "#6415D5", "#7C3AED", "#A78BFA", "#DDD6FE", "#F5F3FF"] },
+      "signal-violet-hover": { "role": "primary", "displayName": "Signal Violet Hover", "canonical": "#7429E0", "tonalRamp": ["#210847", "#360E75", "#5118AB", "#7429E0", "#8B5CF6", "#B49BFA", "#E3DBFE", "#F7F5FF"] },
+      "signal-violet-soft": { "role": "primary", "displayName": "Signal Violet Soft", "canonical": "#EDE9FE", "tonalRamp": ["#241840", "#3A2866", "#563D94", "#7C63BA", "#A592D6", "#CEC2EB", "#EDE9FE", "#FAF9FF"] },
+      "signal-green": { "role": "secondary", "displayName": "Signal Green", "canonical": "#27E85A", "tonalRamp": ["#062E11", "#0C5720", "#138531", "#1BB846", "#27E85A", "#68F08B", "#B3F7C5", "#EBFDF0"] },
+      "presence-green": { "role": "secondary", "displayName": "Presence Green", "canonical": "#16A34A", "tonalRamp": ["#052E16", "#0B4D25", "#117538", "#16A34A", "#22C55E", "#6EE79A", "#BBF7D0", "#F0FDF4"] },
+      "obsidian-canvas": { "role": "neutral", "displayName": "Obsidian Canvas", "canonical": "#0E1015", "tonalRamp": ["#08090C", "#0E1015", "#1A1D26", "#2A2E3B", "#464C5E", "#757C91", "#B4BAC9", "#ECEEF2"] },
+      "graphite-surface": { "role": "neutral", "displayName": "Graphite Surface", "canonical": "#181920", "tonalRamp": ["#0E0F14", "#181920", "#252732", "#383B4A", "#565B6E", "#84899E", "#BEC2D0", "#F0F1F5"] },
+      "slate-recess": { "role": "neutral", "displayName": "Slate Recess", "canonical": "#121318", "tonalRamp": ["#0A0B0E", "#121318", "#1F212B", "#313442", "#4F5466", "#7E8396", "#B9BDCB", "#EFF0F4"] },
+      "violet-selected": { "role": "neutral", "displayName": "Violet Selected", "canonical": "#28233D", "tonalRamp": ["#13101F", "#1E1A2E", "#28233D", "#3D365C", "#5B5185", "#877EB0", "#C0BADB", "#F2F0FA"] },
+      "hairline-dark": { "role": "neutral", "displayName": "Hairline Dark", "canonical": "#262833", "tonalRamp": ["#121319", "#1C1E26", "#262833", "#3B3E4F", "#5B5F75", "#888DA3", "#C1C4D1", "#F1F2F6"] },
+      "forest-bubble": { "role": "secondary", "displayName": "Forest Bubble", "canonical": "#1B3B2B", "tonalRamp": ["#0C1C14", "#132B1F", "#1B3B2B", "#2B5E44", "#408A64", "#6BB890", "#ADDCC3", "#ECF8F1"] },
+      "slate-bubble": { "role": "neutral", "displayName": "Slate Bubble", "canonical": "#1E2029", "tonalRamp": ["#0F1015", "#171820", "#1E2029", "#343747", "#53576B", "#81869C", "#BCBFC9", "#EFEFF4"] },
+      "ink-light": { "role": "neutral", "displayName": "Ink Light", "canonical": "#F5F5F7", "tonalRamp": ["#1B1B1F", "#33333A", "#52525C", "#787885", "#A1A1AD", "#C9C9D1", "#E4E4EA", "#F5F5F7"] },
+      "muted-ash": { "role": "neutral", "displayName": "Muted Ash", "canonical": "#8E92A4", "tonalRamp": ["#1D1F26", "#313440", "#4A4E5E", "#696E82", "#8E92A4", "#B2B5C2", "#D6D8E0", "#F2F3F6"] },
+      "paper-surface": { "role": "neutral", "displayName": "Paper Surface", "canonical": "#FFFFFF", "tonalRamp": ["#1A1A1A", "#333333", "#525252", "#787878", "#A3A3A3", "#CCCCCC", "#E8E8E8", "#FFFFFF"] },
+      "cloud-recess": { "role": "neutral", "displayName": "Cloud Recess", "canonical": "#F4F4F5", "tonalRamp": ["#1C1C1F", "#343438", "#545459", "#7B7B82", "#A4A4AB", "#C9C9CE", "#E4E4E7", "#F4F4F5"] },
+      "mist-canvas": { "role": "neutral", "displayName": "Mist Canvas", "canonical": "#E6EDF3", "tonalRamp": ["#161F26", "#283742", "#415769", "#637F94", "#8EA8BD", "#BACCD9", "#D7E2EB", "#E6EDF3"] },
+      "mint-bubble": { "role": "secondary", "displayName": "Mint Bubble", "canonical": "#E1FEC6", "tonalRamp": ["#162909", "#284A11", "#40751C", "#5CA62B", "#82CC4E", "#AEE685", "#CFF7B0", "#E1FEC6"] },
+      "hairline-light": { "role": "neutral", "displayName": "Hairline Light", "canonical": "#E4E4E7", "tonalRamp": ["#1C1C21", "#33333B", "#52525C", "#787885", "#A1A1AD", "#C7C7CF", "#E4E4E7", "#F4F4F6"] },
+      "ink-dark": { "role": "neutral", "displayName": "Ink Dark", "canonical": "#111111", "tonalRamp": ["#111111", "#262626", "#424242", "#666666", "#8F8F8F", "#B8B8B8", "#DCDCDC", "#F5F5F5"] },
+      "muted-slate": { "role": "neutral", "displayName": "Muted Slate", "canonical": "#52525B", "tonalRamp": ["#19191D", "#2E2E34", "#45454D", "#52525B", "#787885", "#A3A3B0", "#CFCFD6", "#EFEFF2"] },
+      "crimson-alert": { "role": "status", "displayName": "Crimson Alert", "canonical": "#FF453A", "tonalRamp": ["#3D0D0A", "#6E1813", "#A6261E", "#D9362C", "#FF453A", "#FF7D75", "#FFB8B3", "#FFF0EF"] }
+    },
+    "typographyMeta": {
+      "display": { "displayName": "Display", "purpose": "Auth titles and Profile full-name headers." },
+      "headline": { "displayName": "Headline", "purpose": "Split-pane headers and active peer names." },
+      "title": { "displayName": "Title", "purpose": "Row titles, primary buttons, and section headers." },
+      "body": { "displayName": "Body", "purpose": "Chat bubbles, composer input, auth fields, and settings rows." },
+      "label": { "displayName": "Label", "purpose": "Top field labels and online/offline header status." },
+      "caption": { "displayName": "Caption", "purpose": "Timestamps, unread badges, and bottom nav labels." }
+    },
+    "shadows": [
+      { "name": "floating-card-dark", "value": "0 2px 10px rgba(0, 0, 0, 0.14)", "purpose": "Auth cards and emoji popup in dark mode." },
+      { "name": "floating-card-light", "value": "0 2px 8px rgba(0, 0, 0, 0.08)", "purpose": "Auth cards in light mode." },
+      { "name": "bubble-ground", "value": "0 1px 4px rgba(0, 0, 0, 0.05)", "purpose": "Subtle grounding under chat message bubbles." }
+    ],
+    "motion": [
+      { "name": "hover-color", "value": "150ms ease", "purpose": "Color and background transitions on buttons, rows, and tabs without transform bounce." }
+    ],
+    "breakpoints": [
+      { "name": "sidebar-min", "value": "270px" },
+      { "name": "sidebar-pref", "value": "310px" },
+      { "name": "auth-card-max", "value": "420px" }
+    ]
+  },
+  "components": [
+    {
+      "name": "Primary Button",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "High-contrast Signal Violet call to action for Sign In, Sign Up, and Verify actions.",
+      "html": "<button class=\"ds-btn-primary\">Sign In</button>",
+      "css": ".ds-btn-primary { font-family: 'Segoe UI', 'SF Pro Text', Arial, sans-serif; background: #6415D5; color: #FFFFFF; font-size: 14px; font-weight: 700; border: none; border-radius: 8px; padding: 11px 18px; cursor: pointer; transition: background 150ms ease; } .ds-btn-primary:hover { background: #7429E0; } .ds-btn-primary:focus-visible { outline: 2px solid #27E85A; outline-offset: 2px; } .ds-btn-primary:active { background: #5310B8; }"
+    },
+    {
+      "name": "Secondary Button (Dark)",
+      "kind": "button",
+      "refersTo": "button-secondary-dark",
+      "description": "Quiet companion button used for New Chat and Create Account in dark mode.",
+      "html": "<button class=\"ds-btn-sec-dark\">New Chat</button>",
+      "css": ".ds-btn-sec-dark { font-family: 'Segoe UI', 'SF Pro Text', Arial, sans-serif; background: #22242E; color: #27E85A; font-size: 13px; font-weight: 700; border: none; border-radius: 8px; padding: 8px 14px; cursor: pointer; transition: background 150ms ease; } .ds-btn-sec-dark:hover { background: #2B2E3B; } .ds-btn-sec-dark:focus-visible { outline: 2px solid #27E85A; outline-offset: 2px; } .ds-btn-sec-dark:active { background: #1B1D26; }"
+    },
+    {
+      "name": "Auth Input Field",
+      "kind": "input",
+      "refersTo": "input-auth",
+      "description": "Recessed dark auth text input with top label and crisp Signal Green focus border.",
+      "html": "<div class=\"ds-field-wrap\"><label class=\"ds-field-lbl\">Email</label><input class=\"ds-auth-input\" type=\"email\" value=\"you@gmail.com\" /></div>",
+      "css": ".ds-field-wrap { display: flex; flex-direction: column; gap: 6px; font-family: 'Segoe UI', Arial, sans-serif; } .ds-field-lbl { font-size: 12px; font-weight: 700; color: #D1D5DB; } .ds-auth-input { background: #121318; color: #F5F5F7; font-size: 14px; border: 1px solid #2C2F3D; border-radius: 8px; padding: 11px 14px; outline: none; } .ds-auth-input:hover { border-color: #3F4459; } .ds-auth-input:focus-visible { border: 1.5px solid #27E85A; }"
+    },
+    {
+      "name": "6-Box Verification Code",
+      "kind": "input",
+      "refersTo": "input-auth",
+      "description": "Six discrete digit cells with white border/caret in dark mode and red error feedback.",
+      "html": "<div class=\"ds-otp-row\"><input class=\"ds-otp-box\" value=\"4\" maxlength=\"1\" /><input class=\"ds-otp-box\" value=\"8\" maxlength=\"1\" /><input class=\"ds-otp-box\" value=\"2\" maxlength=\"1\" /><input class=\"ds-otp-box\" value=\"9\" maxlength=\"1\" /><input class=\"ds-otp-box\" value=\"1\" maxlength=\"1\" /><input class=\"ds-otp-box\" value=\"6\" maxlength=\"1\" /></div>",
+      "css": ".ds-otp-row { display: flex; gap: 8px; font-family: 'Segoe UI', Arial, sans-serif; } .ds-otp-box { width: 46px; height: 52px; text-align: center; background: #121318; color: #FFFFFF; border: 1.5px solid #FFFFFF; border-radius: 10px; font-size: 20px; font-weight: 700; caret-color: #FFFFFF; } .ds-otp-box:hover { border-color: #27E85A; } .ds-otp-box:focus-visible { outline: 2px solid #27E85A; outline-offset: 1px; }"
+    },
+    {
+      "name": "Chat Message Bubbles",
+      "kind": "card",
+      "refersTo": "bubble-out-dark",
+      "description": "Asymmetric 14px chat bubbles distinguishing incoming slate and outgoing forest tones.",
+      "html": "<div class=\"ds-chat-stack\"><div class=\"ds-bubble-in\">Are we still meeting at 8? <span class=\"ds-b-time\">7:41 PM</span></div><div class=\"ds-bubble-out\">Yes, sending the file now! <span class=\"ds-b-time\">7:42 PM ✓✓</span></div></div>",
+      "css": ".ds-chat-stack { display: flex; flex-direction: column; gap: 8px; background: #0E1015; padding: 12px; border-radius: 10px; font-family: 'Segoe UI', Arial, sans-serif; } .ds-bubble-in { align-self: flex-start; background: #1E2029; color: #F5F5F7; font-size: 14px; padding: 8px 12px; border-radius: 14px 14px 14px 4px; box-shadow: 0 1px 4px rgba(0,0,0,0.05); } .ds-bubble-out { align-self: flex-end; background: #1B3B2B; color: #F5F5F7; font-size: 14px; padding: 8px 12px; border-radius: 14px 14px 4px 14px; box-shadow: 0 1px 4px rgba(0,0,0,0.05); } .ds-b-time { font-size: 10px; color: #8E92A4; margin-left: 8px; }"
+    },
+    {
+      "name": "Brand Toggle Switch",
+      "kind": "custom",
+      "refersTo": "button-secondary-dark",
+      "description": "Custom 48x24px switch matching Switch_On.svg / Switch_Off.svg across Settings.",
+      "html": "<button class=\"ds-switch\" aria-pressed=\"true\"><span class=\"ds-switch-knob\"></span></button>",
+      "css": ".ds-switch { width: 48px; height: 24px; border-radius: 12px; background: #27E85A; border: none; padding: 2px; display: flex; justify-content: flex-end; align-items: center; cursor: pointer; } .ds-switch:hover { filter: brightness(1.05); } .ds-switch:focus-visible { outline: 2px solid #FFFFFF; outline-offset: 2px; } .ds-switch-knob { width: 20px; height: 20px; border-radius: 50%; background: #FFFFFF; box-shadow: 0 1px 3px rgba(0,0,0,0.2); }"
+    },
+    {
+      "name": "Bottom Navigation Tab",
+      "kind": "nav",
+      "refersTo": "button-secondary-dark",
+      "description": "4-tab desktop bottom navigation item with monochrome SVG icon and Signal Green active state.",
+      "html": "<button class=\"ds-nav-tab\"><svg width=\"18\" height=\"18\" viewBox=\"0 0 24 24\" fill=\"currentColor\"><path d=\"M20 2H4c-1.1 0-2 .9-2 2v18l4-4h14c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2z\"/></svg><span>Chat</span></button>",
+      "css": ".ds-nav-tab { display: inline-flex; flex-direction: column; align-items: center; gap: 3px; background: transparent; color: #27E85A; border: none; border-radius: 8px; padding: 6px 14px; font-family: 'Segoe UI', Arial, sans-serif; font-size: 11px; font-weight: 700; cursor: pointer; } .ds-nav-tab:hover { background: #242632; } .ds-nav-tab:focus-visible { outline: 2px solid #27E85A; outline-offset: 1px; } .ds-nav-tab:active { background: #28233D; }"
+    }
+  ],
+  "narrative": {
+    "northStar": "The Night-Signal Studio",
+    "overview": "Waylink is a calm, dark-first desktop messaging studio where conversation leads and chrome recedes. Charcoal tonal strata and crisp 1px borders create structure without heavy shadows, glassmorphism, or decorative gradients. Signal Violet anchors primary intent and selection; Signal Green marks live presence, active navigation, and focus rings—mirroring cleanly into Light mode with paper surfaces and mint outgoing bubbles.",
+    "keyCharacteristics": [
+      "Dark-default tonal strata separated by 1px hairline borders.",
+      "Dual-accent grammar: Violet for action/selection, Green for live presence/confirmation.",
+      "Restrained desktop radii (6px–14px) with no decorative gradients or nested card clutter.",
+      "Full dual-theme parity across views, dialogs, 6-box verification inputs, SVG switches, and password eye toggles."
+    ],
+    "rules": [
+      {
+        "name": "The Solid Action Rule",
+        "body": "Primary buttons use solid Signal Violet (#6415D5) with white text rather than gradients, preserving >= 4.5:1 contrast.",
+        "section": "colors"
+      },
+      {
+        "name": "The Dual-Theme Ink Rule",
+        "body": "Never hardcode #F5F5F7 or #111111 on dual-theme controls; every input, combo-box cell, dialog, and icon switches ink with .dark-theme / .light-auth.",
+        "section": "colors"
+      },
+      {
+        "name": "The Single-Layer Elevation Rule",
+        "body": "Workspace panels rely on tonal steps and 1px borders with zero shadow; floating cards and popovers cap blur at 8px–10px.",
+        "section": "elevation"
+      }
+    ],
+    "dos": [
+      "Do use solid #6415D5 for .primary-btn and reserve #27E85A / #16A34A for presence, active states, and focus rings.",
+      "Do verify dark and light contrast on every custom control, dialog (ThemeHelper.styleDialog), combo-box cell, and icon.",
+      "Do merge related preferences into one .card-group separated by a Separator.",
+      "Do render emojis via EmojiUtil (noto_emojis.zip) at uniform 16px scale with matched Segoe UI 14px composer metrics.",
+      "Do hide blocked users from Recent Chats and Contacts so they are managed solely in Settings → Blocked Users."
+    ],
+    "donts": [
+      "Don't apply purple-to-green gradients to buttons/text or place white text directly over #27E85A.",
+      "Don't use dramatic shadows (24px+ blur), glassmorphism, or 20px+ pill radii on inputs and icon buttons.",
+      "Don't use one-sided accent bars on rounded containers (use a full 1px border and subtle tint instead).",
+      "Don't nest cards inside cards or add eyebrow labels, middle-dot separators (•), or decorative badges.",
+      "Don't substitute monochrome Unicode glyphs where full-color Noto Emojis or authored SVG icons belong."
+    ]
+  }
+}
