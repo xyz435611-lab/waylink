@@ -8,3 +8,6 @@ pgdata/
 *.log
 .vscode/
 *.txt
+.agents/
+.impeccable/
+*.md
