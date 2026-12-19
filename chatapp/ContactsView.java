@@ -336,7 +336,8 @@ public final class ContactsView extends BorderPane {
         topRow.setAlignment(Pos.CENTER_LEFT);
 
         TextField mainField = new TextField(c.mainPhone);
-        mainField.setStyle("-fx-background-color: transparent; -fx-text-fill: #27E85A; -fx-font-size: 14px;");
+        mainField.getStyleClass().add("search-input");
+        mainField.setStyle("-fx-font-size: 14px;");
         TextField bioField = new TextField(c.bio);
         bioField.getStyleClass().add("search-input");
 

@@ -174,9 +174,10 @@ public final class WelcomeView extends StackPane {
         enterBtn.getStyleClass().add("icon-btn");
         enterBtn.setTooltip(new Tooltip("Continue as " + rawName));
 
-        Button removeBtn = new Button("\u2715");
+        Button removeBtn = new Button();
+        removeBtn.setGraphic(Icons.svg(Icons.CLOSE, 13, Color.web("#8E92A4")));
         removeBtn.getStyleClass().add("icon-btn");
-        removeBtn.setStyle("-fx-font-size: 12px; -fx-text-fill: #8E92A4; -fx-padding: 4 7 4 7;");
+        removeBtn.setStyle("-fx-padding: 4 6 4 6;");
         removeBtn.setTooltip(new Tooltip("Remove account from this device"));
 
         String baseStyle = dark

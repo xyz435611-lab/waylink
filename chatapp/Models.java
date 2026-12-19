@@ -297,7 +297,7 @@ public class Models {
             if (messages.isEmpty()) return "No messages yet";
             Message last = messages.get(messages.size() - 1);
             if (last.attachmentName != null) {
-                return (last.mediaType != null ? last.mediaType : "File") + " \u2022 " + last.attachmentName;
+                return (last.mediaType != null ? last.mediaType : "File") + ": " + last.attachmentName;
             }
             return last.text;
         }

@@ -543,13 +543,13 @@ public final class SettingsView extends BorderPane {
 
         String ipPart = (s.ipAddress() == null || s.ipAddress().isBlank()) ? "Unknown IP" : s.ipAddress();
         String activePart = isCurrent ? "Online now" : ("Last active " + formatEpoch(s.lastActiveEpochMs()));
-        Label metaLbl = new Label("IP " + ipPart + " \u2022 " + activePart);
+        Label metaLbl = new Label("IP " + ipPart + " — " + activePart);
         metaLbl.getStyleClass().add("row-subtitle");
         metaLbl.setStyle(isCurrent
-            ? ("-fx-font-size: 12px; -fx-text-fill: " + (darkMode ? "#27E85A;" : "#16A34A;"))
+            ? ("-fx-font-size: 12px; -fx-text-fill: " + (darkMode ? "#27E85A;" : "#15803D;"))
             : "-fx-font-size: 12px;");
 
-        Label expLbl = new Label("SID #" + s.sessionId() + " \u2022 Expires " + formatEpoch(s.expiresAtEpochMs()));
+        Label expLbl = new Label("SID #" + s.sessionId() + " — Expires " + formatEpoch(s.expiresAtEpochMs()));
         expLbl.getStyleClass().add("row-subtitle");
         expLbl.setStyle("-fx-font-size: 11px;");
 

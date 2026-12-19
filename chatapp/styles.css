@@ -61,7 +61,7 @@
     -accent-blue: #27E85A;
     -accent-green: #27E85A;
     -accent-red: #FF453A;
-    -fx-background-color: radial-gradient(center 50% 35%, radius 75%, #23163B, #121318);
+    -fx-background-color: #121318;
 }
 
 .login-bg .label {
@@ -165,6 +165,13 @@
 .primary-btn:disabled {
     -fx-opacity: 0.55;
     -fx-cursor: default;
+}
+
+.primary-btn:focused,
+.secondary-btn:focused {
+    -fx-border-color: #27E85A;
+    -fx-border-width: 1.5;
+    -fx-border-radius: 8;
 }
 
 .auth-field-label {
@@ -293,6 +300,10 @@
 .private-banner {
     -fx-background-color: #2D1854;
     -fx-padding: 6 14 6 14;
+}
+
+.private-banner .label {
+    -fx-text-fill: #F5F5F7;
 }
 
 /* ==================== SIDEBAR & TOP HEADERS ==================== */
@@ -466,12 +477,20 @@
 
 .bubble-time-out {
     -fx-font-size: 10px;
-    -fx-text-fill: #4CAF50;
+    -fx-text-fill: #15803D;
+}
+
+.app-root.dark-theme .bubble-time-out {
+    -fx-text-fill: #27E85A;
 }
 
 .bubble-time-read {
     -fx-font-size: 10px;
-    -fx-text-fill: #2196F3;
+    -fx-text-fill: #1D4ED8;
+}
+
+.app-root.dark-theme .bubble-time-read {
+    -fx-text-fill: #60A5FA;
 }
 
 .bubble-time-delivered {
@@ -524,6 +543,13 @@
 
 .icon-btn:hover {
     -fx-background-color: -bg-hover;
+}
+
+.icon-btn:focused,
+.nav-tab:focused {
+    -fx-border-color: -accent-blue;
+    -fx-border-width: 1.5;
+    -fx-border-radius: 8;
 }
 
 /* ==================== GROUPED CARDS (Settings / Info / Profile) ==================== */
@@ -793,7 +819,7 @@
     -text-primary: #111111;
     -text-secondary: #52525B;
     -border-color: #D4D4D8;
-    -fx-background-color: radial-gradient(center 50% 35%, radius 75%, #EDE9FE, #F4F4F5);
+    -fx-background-color: #F4F4F5;
 }
 
 .login-bg.light-auth .label,

@@ -897,8 +897,10 @@ public final class ChatView extends BorderPane {
             }
             Region psp = new Region();
             HBox.setHgrow(psp, Priority.ALWAYS);
-            Button unpinBtn = new Button("\u2715");
+            Button unpinBtn = new Button();
+            unpinBtn.setGraphic(Icons.svg(Icons.CLOSE, 14, Color.web("#8E92A4")));
             unpinBtn.getStyleClass().add("icon-btn");
+            unpinBtn.setTooltip(new Tooltip("Unpin message"));
             unpinBtn.setOnAction(e -> {
                 if (thread.privateMode) {
                     thread.secretPinnedMsgId = null;
@@ -930,7 +932,8 @@ public final class ChatView extends BorderPane {
         VBox replyTextCol = new VBox(2, replyWhoLbl, replySnippetSlot);
         HBox.setHgrow(replyTextCol, Priority.ALWAYS);
 
-        Button cancelReplyBtn = new Button("\u2715");
+        Button cancelReplyBtn = new Button();
+        cancelReplyBtn.setGraphic(Icons.svg(Icons.CLOSE, 14, Color.web("#8E92A4")));
         cancelReplyBtn.getStyleClass().add("icon-btn");
         cancelReplyBtn.setTooltip(new Tooltip("Cancel Reply"));
 
@@ -1588,16 +1591,16 @@ public final class ChatView extends BorderPane {
     private void updateStatusLabel(Label lbl, Models.Contact c) {
         if (c.isGroup) {
             lbl.setText(c.groupMembers.size() + " members");
-            lbl.setStyle("-fx-font-size: 12px; -fx-text-fill: #8E92A4;");
+            lbl.setStyle("-fx-font-size: 12px; -fx-text-fill: " + (darkMode ? "#9CA3AF;" : "#52525B;"));
         } else if (c.typing) {
             lbl.setText("typing...");
-            lbl.setStyle("-fx-font-size: 12px; -fx-text-fill: #27E85A; -fx-font-style: italic;");
+            lbl.setStyle("-fx-font-size: 12px; -fx-text-fill: " + (darkMode ? "#27E85A;" : "#15803D;") + " -fx-font-style: italic;");
         } else if (c.online) {
             lbl.setText("online");
-            lbl.setStyle("-fx-font-size: 12px; -fx-text-fill: #27E85A;");
+            lbl.setStyle("-fx-font-size: 12px; -fx-text-fill: " + (darkMode ? "#27E85A;" : "#15803D;"));
         } else {
             lbl.setText(c.status);
-            lbl.setStyle("-fx-font-size: 12px; -fx-text-fill: #8E92A4;");
+            lbl.setStyle("-fx-font-size: 12px; -fx-text-fill: " + (darkMode ? "#9CA3AF;" : "#52525B;"));
         }
     }
 
@@ -1645,7 +1648,7 @@ public final class ChatView extends BorderPane {
                 iv.setClip(clip);
                 iv.setStyle("-fx-cursor: hand;");
                 iv.setOnMouseClicked(e -> openImagePreview(msg.attachmentPath, msg.attachmentName));
-                Label cap = new Label(msg.attachmentName + " \u2022 " + msg.attachmentSize);
+                Label cap = new Label(msg.attachmentName + " (" + msg.attachmentSize + ")");
                 cap.getStyleClass().add("row-time");
                 bubble.getChildren().addAll(iv, cap);
             } else if ("AUDIO".equals(msg.mediaType)) {
@@ -1662,7 +1665,7 @@ public final class ChatView extends BorderPane {
                 }
                 Label fName = new Label(msg.attachmentName);
                 fName.setStyle("-fx-font-size: 13px; -fx-font-weight: bold; -fx-text-fill: " + (darkMode ? "#27E85A;" : "#15803D;"));
-                Label fSize = new Label((msg.mediaType != null ? msg.mediaType : "FILE") + " \u2022 " + msg.attachmentSize);
+                Label fSize = new Label((msg.mediaType != null ? msg.mediaType : "FILE") + " — " + msg.attachmentSize);
                 fSize.getStyleClass().add("row-time");
                 VBox fMeta = new VBox(3, fName, fSize);
                 fMeta.setAlignment(Pos.CENTER_LEFT);

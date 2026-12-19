@@ -140,6 +140,9 @@ public class Icons {
     public static final String SWITCH_ACCOUNT =
         "M6.99 11L3 15l3.99 4v-3H14v-2H6.99v-3zM21 9l-3.99-4v3H10v2h7.01v3L21 9z";
 
+    public static final String CLOSE =
+        "M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z";
+
     public static Node svg(String pathData, double size, Color color) {
         SVGPath path = new SVGPath();
         path.setContent(pathData);
