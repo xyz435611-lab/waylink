@@ -305,12 +305,8 @@ public final class SettingsView extends BorderPane {
         title.getStyleClass().add("header-title");
         title.setStyle("-fx-font-size: 20px;");
 
-        Label desc = new Label("Manage devices signed into your Waylink account, terminate unfamiliar sessions, and configure automatic session TTL expiration.");
-        desc.getStyleClass().add("row-subtitle");
-        desc.setWrapText(true);
-
         // Configurable Session TTL Card
-        Label ttlHdr = new Label("AUTO-TERMINATE INACTIVE / ACTIVE SESSIONS (TTL)");
+        Label ttlHdr = new Label("SESSION EXPIRATION");
         ttlHdr.getStyleClass().add("section-header");
 
         Label ttlLbl = new Label("Session Expiration Period");
@@ -329,17 +325,12 @@ public final class SettingsView extends BorderPane {
         HBox ttlRow = new HBox(12, ttlLbl, ttlSpacer, ttlBox);
         ttlRow.setAlignment(Pos.CENTER_LEFT);
 
-        Label ttlNote = new Label("Access JWTs rotate automatically every 15 minutes using encrypted SHA-256 hashed refresh tokens until the session TTL expires.");
-        ttlNote.getStyleClass().add("row-subtitle");
-        ttlNote.setStyle("-fx-font-size: 11.5px;");
-        ttlNote.setWrapText(true);
-
         Label statusMsg = new Label();
         statusMsg.setWrapText(true);
         statusMsg.setVisible(false);
         statusMsg.setManaged(false);
 
-        VBox ttlGroup = new VBox(10, ttlRow, ttlNote, statusMsg);
+        VBox ttlGroup = new VBox(10, ttlRow, statusMsg);
         ttlGroup.getStyleClass().add("card-group");
         ttlGroup.setPadding(new Insets(14, 16, 14, 16));
 
@@ -444,7 +435,7 @@ public final class SettingsView extends BorderPane {
         });
 
         card.getChildren().addAll(
-            title, desc,
+            title,
             ttlHdr, ttlGroup,
             thisDeviceHdr, thisDeviceGroup,
             otherHdr, otherSessionsGroup
@@ -479,7 +470,7 @@ public final class SettingsView extends BorderPane {
         }
 
         if (others.isEmpty()) {
-            Label empty = new Label("No other active devices are signed in to this account.");
+            Label empty = new Label("No other active devices.");
             empty.getStyleClass().add("row-subtitle");
             empty.setWrapText(true);
             otherSessionsGroup.getChildren().add(empty);
@@ -549,7 +540,7 @@ public final class SettingsView extends BorderPane {
             ? ("-fx-font-size: 12px; -fx-text-fill: " + (darkMode ? "#27E85A;" : "#15803D;"))
             : "-fx-font-size: 12px;");
 
-        Label expLbl = new Label("SID #" + s.sessionId() + " — Expires " + formatEpoch(s.expiresAtEpochMs()));
+        Label expLbl = new Label("Expires " + formatEpoch(s.expiresAtEpochMs()));
         expLbl.getStyleClass().add("row-subtitle");
         expLbl.setStyle("-fx-font-size: 11px;");
 

@@ -6,9 +6,7 @@ import javafx.geometry.Pos;
 import javafx.scene.Cursor;
 import javafx.scene.Node;
 import javafx.scene.control.Button;
-import javafx.scene.control.ComboBox;
 import javafx.scene.control.Label;
-import javafx.scene.control.ListCell;
 import javafx.scene.control.ScrollPane;
 import javafx.scene.control.Tooltip;
 import javafx.scene.layout.HBox;
@@ -68,11 +66,12 @@ public final class WelcomeView extends StackPane {
             savedHdr.getStyleClass().add("auth-field-label");
 
             Node listNode = accountsListBox;
-            if (savedAccounts.size() > 2) {
+            if (savedAccounts.size() > 3) {
+                accountsListBox.setPadding(new Insets(0, 6, 0, 0));
                 ScrollPane sp = new ScrollPane(accountsListBox);
                 sp.setFitToWidth(true);
                 sp.setHbarPolicy(ScrollPane.ScrollBarPolicy.NEVER);
-                sp.setMaxHeight(140);
+                sp.setMaxHeight(188);
                 sp.setStyle("-fx-background-color: transparent; -fx-background: transparent; -fx-border-color: transparent;");
                 listNode = sp;
             }
@@ -81,41 +80,6 @@ public final class WelcomeView extends StackPane {
             quickLoginSection.setVisible(false);
             quickLoginSection.setManaged(false);
         }
-
-        // Choose Language selector
-        Label langLbl = new Label("Choose Language");
-        langLbl.getStyleClass().add("auth-field-label");
-
-        ComboBox<String> langBox = new ComboBox<>();
-        langBox.getItems().addAll(CountryData.LANGUAGES);
-        langBox.getSelectionModel().select(currentLanguage != null ? currentLanguage : "English");
-        langBox.getStyleClass().add("login-field");
-        langBox.setMaxWidth(Double.MAX_VALUE);
-        langBox.setCellFactory(lv -> new ListCell<>() {
-            @Override
-            protected void updateItem(String item, boolean empty) {
-                super.updateItem(item, empty);
-                setText(empty || item == null ? null : item);
-                setPadding(new Insets(8, 12, 8, 12));
-            }
-        });
-        langBox.setButtonCell(new ListCell<>() {
-            @Override
-            protected void updateItem(String item, boolean empty) {
-                super.updateItem(item, empty);
-                setText(empty || item == null ? "English" : item);
-                setStyle("-fx-text-fill: " + (dark ? "#F5F5F7;" : "#111111;"));
-            }
-        });
-        langBox.valueProperty().addListener((obs, o, n) -> {
-            if (n != null) {
-                onLanguageChange.accept(n);
-            }
-        });
-
-        VBox langWrap = new VBox(6, langLbl, langBox);
-        langWrap.setAlignment(Pos.CENTER_LEFT);
-        langWrap.setPadding(new Insets(4, 0, 2, 0));
 
         Button signInBtn = new Button(savedAccounts.isEmpty() ? "Sign In" : "Sign In with Another Account");
         signInBtn.getStyleClass().add("primary-btn");
@@ -128,9 +92,9 @@ public final class WelcomeView extends StackPane {
         signUpBtn.setOnAction(e -> onSignUp.run());
 
         VBox buttons = new VBox(10, signInBtn, signUpBtn);
-        buttons.setPadding(new Insets(4, 0, 0, 0));
+        buttons.setPadding(new Insets(6, 0, 0, 0));
 
-        VBox card = new VBox(12, logo, wordmark, tagline, desc, quickLoginSection, langWrap, buttons);
+        VBox card = new VBox(12, logo, wordmark, tagline, desc, quickLoginSection, buttons);
         card.getStyleClass().add("login-card");
         card.setAlignment(Pos.CENTER);
         card.setPadding(new Insets(28, 34, 28, 34));
