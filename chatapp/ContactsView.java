@@ -18,6 +18,7 @@ public final class ContactsView extends BorderPane {
     private final Consumer<Models.Contact> onSendMessage;
     private final Consumer<Models.Contact> onStartSecretChat;
     private final Consumer<Models.Contact> onOpenSharedMedia;
+    private final java.util.function.BiConsumer<Models.Contact, Models.Contact> onShareContact;
     private final Runnable onBlockChanged;
     private boolean darkMode = true;
 
@@ -30,12 +31,14 @@ public final class ContactsView extends BorderPane {
                         Consumer<Models.Contact> onSendMessage,
                         Consumer<Models.Contact> onStartSecretChat,
                         Consumer<Models.Contact> onOpenSharedMedia,
+                        java.util.function.BiConsumer<Models.Contact, Models.Contact> onShareContact,
                         Runnable onBlockChanged) {
         this.currentUserEmail = currentUserEmail;
         this.contacts = contacts;
         this.onSendMessage = onSendMessage;
         this.onStartSecretChat = onStartSecretChat;
         this.onOpenSharedMedia = onOpenSharedMedia;
+        this.onShareContact = onShareContact;
         this.onBlockChanged = onBlockChanged;
 
         setLeft(buildSidebar());
@@ -162,7 +165,9 @@ public final class ContactsView extends BorderPane {
             Label name = new Label(c.getFullName());
             name.getStyleClass().add("row-title");
             Label status = new Label(c.online ? "online" : c.status);
-            status.setStyle(c.online ? "-fx-font-size: 12px; -fx-text-fill: #27E85A;" : "-fx-font-size: 12px; -fx-text-fill: #8E92A4;");
+            status.setStyle(c.online
+                ? "-fx-font-size: 12px; -fx-text-fill: " + (darkMode ? "#27E85A;" : "#15803D;")
+                : "-fx-font-size: 12px; -fx-text-fill: #8E92A4;");
 
             VBox info = new VBox(2, name, status);
             row.getChildren().addAll(avatar, info);
@@ -200,7 +205,9 @@ public final class ContactsView extends BorderPane {
         nameLbl.setStyle("-fx-font-size: 19px; -fx-font-weight: bold;");
         nameLbl.getStyleClass().add("row-title");
         Label onlineLbl = new Label(c.online ? "online" : c.status);
-        onlineLbl.setStyle(c.online ? "-fx-font-size: 13px; -fx-text-fill: #27E85A;" : "-fx-font-size: 13px; -fx-text-fill: #8E92A4;");
+        onlineLbl.setStyle(c.online
+            ? "-fx-font-size: 13px; -fx-text-fill: " + (darkMode ? "#27E85A;" : "#15803D;")
+            : "-fx-font-size: 13px; -fx-text-fill: #8E92A4;");
         VBox nameBox = new VBox(3, nameLbl, onlineLbl);
         nameBox.setAlignment(Pos.CENTER_LEFT);
 
@@ -233,16 +240,16 @@ public final class ContactsView extends BorderPane {
 
         VBox detailsCard = new VBox(
             topProfile,
-            detailField("Contact", c.getVisiblePhone(), "#27E85A"),
-            detailField("country", c.country, "#6415D5"),
-            detailField("bio", c.bio, null),
-            detailField("username", c.username, "#27E85A")
+            detailField("Phone", c.getVisiblePhone(), null),
+            detailField("Country", c.country, null),
+            detailField("Bio", c.bio, null),
+            detailField("Username", c.username, null)
         );
         detailsCard.getStyleClass().add("card-group");
 
         Button sendMsgBtn = actionLink("Send Message", () -> onSendMessage.accept(c));
-        Button shareBtn = actionLink("Share Contact", () -> showToast("Shared contact " + c.getFullName()));
-        Button secretBtn = actionLink("Start Secret Chat", () -> onStartSecretChat.accept(c));
+        Button shareBtn = actionLink("Share Contact", () -> promptShareContact(c));
+        Button secretBtn = actionLink("Start Private Chat", () -> onStartSecretChat.accept(c));
 
         VBox actionsCard = new VBox(sendMsgBtn, shareBtn, secretBtn);
         actionsCard.getStyleClass().add("card-group");
@@ -436,6 +443,68 @@ public final class ContactsView extends BorderPane {
         row.getStyleClass().add("card-row-clickable");
         row.setAlignment(Pos.CENTER_LEFT);
         return row;
+    }
+
+    private void promptShareContact(Models.Contact contactToShare) {
+        List<Models.Contact> recipients = contacts.stream()
+            .filter(c -> !c.blocked && !c.id.equalsIgnoreCase(contactToShare.id))
+            .collect(Collectors.toList());
+        if (recipients.isEmpty()) {
+            showToast("No other contacts available to share with.");
+            return;
+        }
+        javafx.stage.Stage dlg = new javafx.stage.Stage();
+        dlg.initModality(javafx.stage.Modality.APPLICATION_MODAL);
+        if (getScene() != null && getScene().getWindow() != null) dlg.initOwner(getScene().getWindow());
+        dlg.setTitle("Share Contact");
+        Icons.applyStageIcon(dlg);
+
+        Label hdr = new Label("Share " + contactToShare.getDisplayName() + " with:");
+        hdr.getStyleClass().add("row-title");
+
+        ListView<Models.Contact> listView = new ListView<>();
+        listView.getItems().addAll(recipients);
+        listView.getSelectionModel().selectFirst();
+        listView.setPrefHeight(220);
+        listView.setCellFactory(lv -> new ListCell<>() {
+            @Override
+            protected void updateItem(Models.Contact item, boolean empty) {
+                super.updateItem(item, empty);
+                if (empty || item == null) {
+                    setText(null);
+                    setGraphic(null);
+                } else {
+                    setText(null);
+                    setGraphic(Icons.personRow(item, 32, null));
+                }
+            }
+        });
+
+        Button confirmSendBtn = Icons.sendIconButton("Share Contact", () -> {
+            Models.Contact recipient = listView.getSelectionModel().getSelectedItem();
+            if (recipient == null) return;
+            dlg.close();
+            if (onShareContact != null) {
+                onShareContact.accept(contactToShare, recipient);
+            }
+        });
+        Button cancelBtn = new Button("Cancel");
+        cancelBtn.getStyleClass().add("secondary-btn");
+        cancelBtn.setOnAction(e -> dlg.close());
+
+        Region sp = new Region();
+        HBox.setHgrow(sp, Priority.ALWAYS);
+        HBox footer = new HBox(10, confirmSendBtn, sp, cancelBtn);
+        footer.setAlignment(Pos.CENTER_LEFT);
+
+        VBox content = new VBox(12, hdr, listView, footer);
+        content.getStyleClass().add("grouped-bg");
+        content.setPadding(new Insets(16));
+
+        javafx.scene.Scene scene = new javafx.scene.Scene(content, 380, 340);
+        ThemeHelper.styleScene(scene, darkMode);
+        dlg.setScene(scene);
+        dlg.showAndWait();
     }
 
     private void showToast(String msg) {

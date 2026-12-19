@@ -58,6 +58,11 @@ public final class ChatView extends BorderPane {
     private MediaHelper.VoiceRecorder activeRecorder;
     private File pendingVoiceFile;
     private boolean isRecording = false;
+    private javafx.animation.Timeline activeRecTimer;
+    private javafx.scene.media.MediaPlayer activeVoicePlayer;
+    private Runnable activeVoiceResetUi;
+    private Consumer<Models.Message> activeReplyHandler;
+    private java.util.function.BiConsumer<Models.Message, String> activeEmojiReplyHandler;
 
     public ChatView(String currentUserEmail, String currentUserName, List<Models.ChatThread> threads,
                     List<Models.Contact> contacts, Consumer<Models.Contact> onOpenContactInfo,
@@ -129,9 +134,10 @@ public final class ChatView extends BorderPane {
     public void updateMessageStatus(String fromUser, String msgId, Models.DeliveryStatus status) {
         for (Models.ChatThread t : threads) {
             for (Models.Message m : t.messages) {
-                if (m.msgId != null && m.msgId.equals(msgId)) {
-                    m.status = status;
-                }
+                if (m.msgId != null && m.msgId.equals(msgId)) m.status = status;
+            }
+            for (Models.Message m : t.secretMessages) {
+                if (m.msgId != null && m.msgId.equals(msgId)) m.status = status;
             }
         }
         if (!showingNewChatPicker && activeThread != null && activeThread.contact.id.equalsIgnoreCase(fromUser)) {
@@ -142,6 +148,7 @@ public final class ChatView extends BorderPane {
     public void handlePrivateSeen(String fromUser, String msgId) {
         for (Models.ChatThread t : threads) {
             if (t.contact.id.equalsIgnoreCase(fromUser)) {
+                t.secretMessages.removeIf(m -> msgId.equals(m.msgId));
                 t.messages.removeIf(m -> m.isPrivate && msgId.equals(m.msgId));
             }
         }
@@ -154,7 +161,11 @@ public final class ChatView extends BorderPane {
     public void handleRemotePin(String chatKey, String previewText) {
         for (Models.ChatThread t : threads) {
             if (t.contact.id.equalsIgnoreCase(chatKey)) {
-                t.pinnedPreview = (previewText == null || previewText.isEmpty()) ? null : previewText;
+                if (t.privateMode) {
+                    t.secretPinnedPreview = (previewText == null || previewText.isEmpty()) ? null : previewText;
+                } else {
+                    t.pinnedPreview = (previewText == null || previewText.isEmpty()) ? null : previewText;
+                }
             }
         }
         if (!showingNewChatPicker && activeThread != null && activeThread.contact.id.equalsIgnoreCase(chatKey)) {
@@ -165,10 +176,15 @@ public final class ChatView extends BorderPane {
     public void receiveDirectMessage(String fromEmail, String msgId, long timestamp, String text, boolean isPrivate) {
         Models.ChatThread targetThread = findOrCreateThreadForSender(fromEmail);
         targetThread.contact.typing = false;
-        Models.Message incoming = new Models.Message(msgId, text, timestamp, false, Models.DeliveryStatus.READ);
+        Models.Message incoming = new Models.Message(msgId, "", timestamp, false, Models.DeliveryStatus.READ);
+        Models.Message.decodeWireBody(text, incoming);
         incoming.isPrivate = isPrivate;
-        if (isPrivate) targetThread.privateMode = true;
-        targetThread.messages.add(incoming);
+        if (isPrivate) {
+            targetThread.privateMode = true;
+            targetThread.secretMessages.add(incoming);
+        } else {
+            targetThread.messages.add(incoming);
+        }
         deliverIncomingToUi(targetThread, incoming, fromEmail);
     }
 
@@ -188,7 +204,8 @@ public final class ChatView extends BorderPane {
                 threads.add(0, nt);
                 return nt;
             });
-        Models.Message incoming = new Models.Message(msgId, text, timestamp, false, Models.DeliveryStatus.READ);
+        Models.Message incoming = new Models.Message(msgId, "", timestamp, false, Models.DeliveryStatus.READ);
+        Models.Message.decodeWireBody(text, incoming);
         incoming.senderName = fromName;
         targetThread.messages.add(incoming);
         deliverIncomingToUi(targetThread, incoming, key);
@@ -234,10 +251,15 @@ public final class ChatView extends BorderPane {
     }
 
     private void deliverIncomingToUi(Models.ChatThread targetThread, Models.Message incoming, String senderEmail) {
-        if (!showingNewChatPicker && activeThread == targetThread && activeMessagesBox != null) {
-            activeMessagesBox.getChildren().add(createBubbleRow(incoming, targetThread));
-            updateStatusLabel(activeStatusLbl, activeThread.contact);
-            Platform.runLater(() -> activeMsgScroll.setVvalue(1.0));
+        if (!showingNewChatPicker && activeThread == targetThread && activeMessagesBox != null
+            && targetThread.privateMode == incoming.isPrivate) {
+            if (targetThread.privateMode && targetThread.secretMessages.size() == 1) {
+                rightPane.getChildren().setAll(buildConversationPane(targetThread));
+            } else {
+                activeMessagesBox.getChildren().add(createBubbleRow(incoming, targetThread));
+                updateStatusLabel(activeStatusLbl, activeThread.contact);
+                Platform.runLater(() -> activeMsgScroll.setVvalue(1.0));
+            }
             markMessageSeen(targetThread, incoming, senderEmail);
         } else {
             targetThread.unreadCount++;
@@ -253,6 +275,7 @@ public final class ChatView extends BorderPane {
                 socketClient.sendPrivateSeen(currentUserEmail, senderEmail, msg.msgId);
                 PauseTransition vanish = new PauseTransition(Duration.seconds(5));
                 vanish.setOnFinished(e -> {
+                    thread.secretMessages.remove(msg);
                     thread.messages.remove(msg);
                     if (activeThread == thread) rightPane.getChildren().setAll(buildConversationPane(thread));
                     refreshRecentChats();
@@ -271,13 +294,42 @@ public final class ChatView extends BorderPane {
             .orElse(null);
 
         if (found == null) {
-            List<Models.Message> history = secretMode ? List.of() : CloudSession.loadMessages(currentUserEmail, contact.id);
+            List<Models.Message> history = CloudSession.loadMessages(currentUserEmail, contact.id);
             found = new Models.ChatThread(contact, 0, history);
             threads.add(0, found);
         }
-        if (secretMode) found.privateMode = true;
+        found.privateMode = secretMode;
         showingNewChatPicker = false;
         selectThread(found);
+    }
+
+    public void shareContactTo(Models.Contact sharedContact, Models.Contact recipient) {
+        if (sharedContact == null || recipient == null) return;
+        openChatWithContact(recipient, false);
+        StringBuilder sb = new StringBuilder("Shared Contact: ").append(sharedContact.getDisplayName());
+        String uname = sharedContact.username == null ? "" : sharedContact.username.trim();
+        if (!uname.isEmpty()) sb.append(" (").append(uname.replace("@", "")).append(")");
+        String ph = sharedContact.getVisiblePhone();
+        if (ph != null && !ph.isEmpty() && !"Hidden".equalsIgnoreCase(ph)) sb.append(" - ").append(ph);
+        String text = sb.toString();
+
+        long now = System.currentTimeMillis();
+        Models.DeliveryStatus st = (!recipient.isGroup && recipient.online)
+            ? Models.DeliveryStatus.DELIVERED : Models.DeliveryStatus.SENT;
+        Models.Message msg = new Models.Message(text, now, true, st);
+        activeThread.messages.add(msg);
+        if (activeMessagesBox != null) {
+            activeMessagesBox.getChildren().add(createBubbleRow(msg, activeThread));
+        }
+        refreshRecentChats();
+        if (activeMsgScroll != null) Platform.runLater(() -> activeMsgScroll.setVvalue(1.0));
+        if (socketClient != null && socketClient.isOpen()) {
+            if (recipient.isGroup) {
+                socketClient.sendGroupMessage(recipient.id.substring("group:".length()), currentUserEmail, currentUserName, now, msg.msgId, text);
+            } else {
+                socketClient.sendDirectMessage(currentUserEmail, recipient.id, now, msg.msgId, text, false);
+            }
+        }
     }
 
     public void openSharedMediaDialog(Models.Contact contact) {
@@ -287,7 +339,8 @@ public final class ChatView extends BorderPane {
             .orElse(new Models.ChatThread(contact, 0, CloudSession.loadMessages(currentUserEmail, contact.id)));
 
         Stage dlg = new Stage();
-        dlg.setTitle("Shared Media & Links — " + contact.getFullName());
+        dlg.setTitle("Shared Media & Links — " + contact.getDisplayName());
+        Icons.applyStageIcon(dlg);
 
         TabPane tabs = new TabPane();
         VBox mediaList = new VBox(8);
@@ -478,77 +531,123 @@ public final class ChatView extends BorderPane {
     }
 
     private void selectThread(Models.ChatThread thread) {
+        stopActiveAudioAndRec();
         this.activeThread = thread;
         thread.unreadCount = 0;
         onUnreadChanged.run();
-        for (Models.Message m : new ArrayList<>(thread.messages)) {
+        for (Models.Message m : new ArrayList<>(thread.activeMessages())) {
             if (!m.outgoing) markMessageSeen(thread, m, thread.contact.id);
         }
         refreshRecentChats();
         rightPane.getChildren().setAll(buildConversationPane(thread));
     }
 
+    private void stopActiveAudioAndRec() {
+        if (activeRecTimer != null) {
+            activeRecTimer.stop();
+            activeRecTimer = null;
+        }
+        if (isRecording && activeRecorder != null) {
+            File f = activeRecorder.stop();
+            if (f != null && f.exists()) f.delete();
+            isRecording = false;
+        }
+        if (activeVoicePlayer != null) {
+            try { activeVoicePlayer.stop(); activeVoicePlayer.dispose(); } catch (Exception ignored) {}
+            activeVoicePlayer = null;
+        }
+        if (activeVoiceResetUi != null) {
+            activeVoiceResetUi.run();
+            activeVoiceResetUi = null;
+        }
+    }
+
     private void showCreateGroupDialog() {
-        Dialog<Void> dlg = new Dialog<>();
+        Stage dlg = new Stage();
+        dlg.initModality(javafx.stage.Modality.APPLICATION_MODAL);
+        if (getScene() != null && getScene().getWindow() != null) dlg.initOwner(getScene().getWindow());
         dlg.setTitle("Create Group");
-        dlg.getDialogPane().getButtonTypes().addAll(ButtonType.OK, ButtonType.CANCEL);
-        UITheme.themeDialog(dlg);
-        ThemeHelper.styleDialog(dlg, darkMode);
+        Icons.applyStageIcon(dlg);
 
         TextField nameField = new TextField();
         nameField.setPromptText("Group name (e.g. Project Team)");
+        nameField.getStyleClass().add("login-field");
 
         VBox membersBox = new VBox(6);
         List<CheckBox> checks = new ArrayList<>();
         for (Models.Contact c : contacts) {
-            if (!c.isGroup) {
-                String cleanUname = c.username == null ? "" : c.username.replace("@", "").trim();
-                CheckBox cb = new CheckBox(cleanUname.isEmpty() ? c.getFullName() : c.getFullName() + " (" + cleanUname + ")");
+            if (!c.isGroup && !c.blocked) {
+                CheckBox cb = new CheckBox();
                 cb.setUserData(c.id);
                 checks.add(cb);
-                membersBox.getChildren().add(cb);
+                HBox person = Icons.personRow(c, 32, null);
+                HBox.setHgrow(person, Priority.ALWAYS);
+                HBox row = new HBox(10, cb, person);
+                row.getStyleClass().add("list-row");
+                row.setAlignment(Pos.CENTER_LEFT);
+                row.setOnMouseClicked(e -> {
+                    if (e.getTarget() != cb) cb.setSelected(!cb.isSelected());
+                });
+                membersBox.getChildren().add(row);
             }
         }
         ScrollPane sp = new ScrollPane(membersBox);
-        sp.setPrefHeight(160);
+        sp.setPrefHeight(200);
         sp.setFitToWidth(true);
 
-        VBox content = new VBox(10, new Label("Group Name:"), nameField, new Label("Add Members:"), sp);
-        content.setPadding(new Insets(10));
-        dlg.getDialogPane().setContent(content);
+        Button confirmSendBtn = Icons.sendIconButton("Create Group", () -> {
+            String gName = nameField.getText() == null ? "" : nameField.getText().trim();
+            if (gName.isEmpty()) return;
+            List<String> selected = checks.stream()
+                .filter(CheckBox::isSelected)
+                .map(cb -> (String) cb.getUserData())
+                .toList();
+            try {
+                String gid = CloudSession.createGroup(currentUserEmail, gName, selected);
+                List<String> allMems = new ArrayList<>(selected);
+                allMems.add(currentUserEmail);
+                Models.Contact grp = Models.Contact.group(gid, gName, allMems);
+                contacts.add(grp);
+                onContactsChanged.run();
+                openChatWithContact(grp, false);
 
-        dlg.setResultConverter(bt -> {
-            if (bt == ButtonType.OK && !nameField.getText().trim().isEmpty()) {
-                String gName = nameField.getText().trim();
-                List<String> selected = checks.stream()
-                    .filter(CheckBox::isSelected)
-                    .map(cb -> (String) cb.getUserData())
-                    .toList();
-                try {
-                    String gid = CloudSession.createGroup(currentUserEmail, gName, selected);
-                    List<String> allMems = new ArrayList<>(selected);
-                    allMems.add(currentUserEmail);
-                    Models.Contact grp = Models.Contact.group(gid, gName, allMems);
-                    contacts.add(grp);
-                    onContactsChanged.run();
-                    openChatWithContact(grp, false);
-
-                    long now = System.currentTimeMillis();
-                    String notice = "You have been added to " + gName;
-                    Models.Message sysMsg = new Models.Message(notice, now, true, Models.DeliveryStatus.DELIVERED);
-                    activeThread.messages.add(sysMsg);
-                    if (socketClient != null && socketClient.isOpen()) {
-                        socketClient.sendGroupMessage(gid, currentUserEmail, currentUserName, now, sysMsg.msgId, notice);
-                    }
-                    rightPane.getChildren().setAll(buildConversationPane(activeThread));
-                } catch (Exception ex) {
-                    Alert a = new Alert(Alert.AlertType.ERROR, "Could not create group: " + ex.getMessage(), ButtonType.OK);
-                    UITheme.themeAlert(a);
-                    a.showAndWait();
+                long now = System.currentTimeMillis();
+                String notice = "You have been added to " + gName;
+                Models.Message sysMsg = new Models.Message(notice, now, true, Models.DeliveryStatus.DELIVERED);
+                activeThread.messages.add(sysMsg);
+                if (socketClient != null && socketClient.isOpen()) {
+                    socketClient.sendGroupMessage(gid, currentUserEmail, currentUserName, now, sysMsg.msgId, notice);
                 }
+                rightPane.getChildren().setAll(buildConversationPane(activeThread));
+                dlg.close();
+            } catch (Exception ex) {
+                Alert a = new Alert(Alert.AlertType.ERROR, "Could not create group: " + ex.getMessage(), ButtonType.OK);
+                ThemeHelper.styleDialog(a, darkMode);
+                a.showAndWait();
             }
-            return null;
         });
+        Button cancelBtn = new Button("Cancel");
+        cancelBtn.getStyleClass().add("secondary-btn");
+        cancelBtn.setOnAction(e -> dlg.close());
+
+        Region fSpacer = new Region();
+        HBox.setHgrow(fSpacer, Priority.ALWAYS);
+        HBox footer = new HBox(10, confirmSendBtn, fSpacer, cancelBtn);
+        footer.setAlignment(Pos.CENTER_LEFT);
+        footer.setPadding(new Insets(8, 0, 0, 0));
+
+        Label nameLbl = new Label("Group Name:");
+        nameLbl.getStyleClass().add("row-title");
+        Label memLbl = new Label("Add Members:");
+        memLbl.getStyleClass().add("row-title");
+
+        VBox content = new VBox(10, nameLbl, nameField, memLbl, sp, footer);
+        content.getStyleClass().addAll("grouped-bg");
+        content.setPadding(new Insets(18));
+
+        Scene scene = new Scene(content, 400, 380);
+        ThemeHelper.styleScene(scene, darkMode);
+        dlg.setScene(scene);
         dlg.showAndWait();
     }
 
@@ -596,14 +695,26 @@ public final class ChatView extends BorderPane {
             @Override
             protected void updateItem(Models.Contact item, boolean empty) {
                 super.updateItem(item, empty);
-                setText(empty || item == null ? null : item.getFullName() + " (" + item.username + ")");
+                if (empty || item == null) {
+                    setText(null);
+                    setGraphic(null);
+                } else {
+                    setText(null);
+                    setGraphic(Icons.personRow(item, 24, null));
+                }
             }
         });
         picker.setButtonCell(new ListCell<>() {
             @Override
             protected void updateItem(Models.Contact item, boolean empty) {
                 super.updateItem(item, empty);
-                setText(empty || item == null ? (availableContacts.isEmpty() ? "No contacts added yet" : "Select a contact...") : item.getFullName());
+                if (empty || item == null) {
+                    setGraphic(null);
+                    setText(availableContacts.isEmpty() ? "No contacts added yet" : "Select a contact...");
+                } else {
+                    setText(null);
+                    setGraphic(Icons.personRow(item, 22, null));
+                }
             }
         });
         if (!availableContacts.isEmpty()) picker.getSelectionModel().selectFirst();
@@ -671,11 +782,11 @@ public final class ChatView extends BorderPane {
             if (!thread.contact.isGroup) onOpenContactInfo.accept(thread.contact);
         });
 
-        // Private chat toggle (only 1-to-1)
+        // Secret chat toggle (only 1-to-1)
         Button privateBtn = new Button();
         privateBtn.setGraphic(Icons.svg(Icons.LOCK, 18, thread.privateMode ? Color.web("#27E85A") : Color.web("#8E92A4")));
         privateBtn.getStyleClass().add("icon-btn");
-        privateBtn.setTooltip(new Tooltip(thread.privateMode ? "Exit Private Chat" : "Switch to Private Chat (Auto-delete)"));
+        privateBtn.setTooltip(new Tooltip(thread.privateMode ? "Exit Secret Chat" : "Secret Chat"));
         privateBtn.setVisible(!thread.contact.isGroup);
         privateBtn.setManaged(!thread.contact.isGroup);
         privateBtn.setOnAction(e -> {
@@ -740,7 +851,7 @@ public final class ChatView extends BorderPane {
         VBox topStack = new VBox(header);
 
         if (thread.contact.blocked) {
-            Label bLbl = new Label("You blocked this user. Unblock in Settings -> Blocked Users or Contacts to chat.");
+            Label bLbl = new Label("You blocked this user. Unblock in Settings -> Blocked Users to chat.");
             bLbl.setStyle("-fx-text-fill: #FF453A; -fx-font-size: 12px; -fx-font-weight: bold;");
             HBox bBar = new HBox(bLbl);
             bBar.setStyle("-fx-padding: 6 14 6 14; -fx-background-color: -bg-secondary;");
@@ -749,25 +860,37 @@ public final class ChatView extends BorderPane {
         }
 
         if (thread.privateMode) {
-            Label pLbl = new Label("\uD83D\uDD12 Private Chat Active — Messages are not saved and disappear 5s after being seen.");
+            Label pLbl = new Label("Secret Chat Active — Isolated session, messages auto-delete after being seen.");
             pLbl.setStyle("-fx-text-fill: #E9D5FF; -fx-font-size: 12px;");
-            HBox pBar = new HBox(pLbl);
+            Region pSpacer = new Region();
+            HBox.setHgrow(pSpacer, Priority.ALWAYS);
+            Button exitSecretBtn = new Button("Exit Secret Chat");
+            exitSecretBtn.getStyleClass().add("secondary-btn");
+            exitSecretBtn.setStyle("-fx-font-size: 11px; -fx-padding: 3 10 3 10;");
+            exitSecretBtn.setOnAction(e -> {
+                thread.privateMode = false;
+                rightPane.getChildren().setAll(buildConversationPane(thread));
+                refreshRecentChats();
+            });
+            HBox pBar = new HBox(10, Icons.svg(Icons.LOCK, 14, Color.web("#27E85A")), pLbl, pSpacer, exitSecretBtn);
             pBar.getStyleClass().add("private-banner");
-            pBar.setAlignment(Pos.CENTER);
+            pBar.setAlignment(Pos.CENTER_LEFT);
             topStack.getChildren().add(pBar);
         }
 
-        if (thread.pinnedPreview != null && !thread.pinnedPreview.isEmpty()) {
+        String activePinnedPreview = thread.privateMode ? thread.secretPinnedPreview : thread.pinnedPreview;
+        String activePinnedId = thread.privateMode ? thread.secretPinnedMsgId : thread.pinnedMsgId;
+        if (activePinnedPreview != null && !activePinnedPreview.isEmpty()) {
             Node pinNode;
-            if (EmojiUtil.containsEmoji(thread.pinnedPreview)) {
+            if (EmojiUtil.containsEmoji(activePinnedPreview)) {
                 Color subColor = darkMode ? Color.web("#9CA3AF") : Color.web("#52525B");
-                javafx.scene.text.TextFlow pf = EmojiUtil.buildMessageFlow("Pinned: " + thread.pinnedPreview, 13, subColor, 420);
+                javafx.scene.text.TextFlow pf = EmojiUtil.buildMessageFlow("Pinned: " + activePinnedPreview, 13, subColor, 420);
                 pf.setMaxWidth(420);
                 pf.setMaxHeight(22);
                 pf.setClip(new Rectangle(420, 22));
                 pinNode = pf;
             } else {
-                Label pinLbl = new Label("Pinned: " + thread.pinnedPreview);
+                Label pinLbl = new Label("Pinned: " + activePinnedPreview);
                 pinLbl.getStyleClass().add("row-subtitle");
                 pinLbl.setMaxWidth(420);
                 pinNode = pinLbl;
@@ -777,9 +900,14 @@ public final class ChatView extends BorderPane {
             Button unpinBtn = new Button("\u2715");
             unpinBtn.getStyleClass().add("icon-btn");
             unpinBtn.setOnAction(e -> {
-                thread.pinnedMsgId = null;
-                thread.pinnedPreview = null;
-                if (socketClient != null) socketClient.sendPin(currentUserEmail, thread.contact.id, "");
+                if (thread.privateMode) {
+                    thread.secretPinnedMsgId = null;
+                    thread.secretPinnedPreview = null;
+                } else {
+                    thread.pinnedMsgId = null;
+                    thread.pinnedPreview = null;
+                    if (socketClient != null) socketClient.sendPin(currentUserEmail, thread.contact.id, "");
+                }
                 rightPane.getChildren().setAll(buildConversationPane(thread));
             });
             HBox pinBar = new HBox(8, Icons.svg(Icons.PIN, 15, Color.web("#27E85A")), pinNode, psp, unpinBtn);
@@ -787,24 +915,50 @@ public final class ChatView extends BorderPane {
             pinBar.setAlignment(Pos.CENTER_LEFT);
             pinBar.setStyle("-fx-cursor: hand;");
             pinBar.setOnMouseClicked(e -> {
-                if (thread.pinnedMsgId != null) scrollToMessage(thread.pinnedMsgId);
+                if (activePinnedId != null) scrollToMessage(activePinnedId);
             });
             topStack.getChildren().add(pinBar);
         }
 
+        // Quoted Reply Composer Preview Bar
+        Models.Message[] replyingTo = {null};
+        Label replyWhoLbl = new Label();
+        replyWhoLbl.setStyle("-fx-font-size: 12px; -fx-font-weight: bold; -fx-text-fill: " + (darkMode ? "#27E85A;" : "#6415D5;"));
+        StackPane replySnippetSlot = new StackPane();
+        replySnippetSlot.setAlignment(Pos.CENTER_LEFT);
+        replySnippetSlot.setMaxWidth(480);
+        VBox replyTextCol = new VBox(2, replyWhoLbl, replySnippetSlot);
+        HBox.setHgrow(replyTextCol, Priority.ALWAYS);
+
+        Button cancelReplyBtn = new Button("\u2715");
+        cancelReplyBtn.getStyleClass().add("icon-btn");
+        cancelReplyBtn.setTooltip(new Tooltip("Cancel Reply"));
+
+        HBox replyInnerBox = new HBox(10, Icons.replyIcon(darkMode, 16), replyTextCol, cancelReplyBtn);
+        replyInnerBox.getStyleClass().add("reply-preview-box");
+        replyInnerBox.setAlignment(Pos.CENTER_LEFT);
+        HBox.setHgrow(replyInnerBox, Priority.ALWAYS);
+
+        HBox replyPreviewBar = new HBox(replyInnerBox);
+        replyPreviewBar.getStyleClass().add("reply-preview-bar");
+        replyPreviewBar.setVisible(false);
+        replyPreviewBar.setManaged(false);
+
+        cancelReplyBtn.setOnAction(e -> {
+            replyingTo[0] = null;
+            replyPreviewBar.setVisible(false);
+            replyPreviewBar.setManaged(false);
+        });
+
         bubbleNodeByMsgId.clear();
         VBox messagesBox = new VBox(8);
         messagesBox.setPadding(new Insets(14, 16, 14, 16));
-        for (Models.Message msg : thread.messages) {
-            messagesBox.getChildren().add(createBubbleRow(msg, thread));
-        }
-
         ScrollPane msgScroll = new ScrollPane(messagesBox);
         msgScroll.setFitToWidth(true);
         msgScroll.getStyleClass().add("chat-canvas");
         this.activeMessagesBox = messagesBox;
         this.activeMsgScroll = msgScroll;
-        Platform.runLater(() -> msgScroll.setVvalue(1.0));
+        List<Models.Message> visibleMessages = thread.activeMessages();
 
         // Composer with Cut/Copy/Paste context menu
         Button attachBtn = new Button();
@@ -815,7 +969,7 @@ public final class ChatView extends BorderPane {
         javafx.scene.text.Font inputFont = javafx.scene.text.Font.font("Segoe UI", 14);
         TextField input = new TextField();
         input.setFont(inputFont);
-        input.setPromptText(thread.privateMode ? "Private message..." : "Message");
+        input.setPromptText(thread.privateMode ? "Secret message..." : "Message");
         input.getStyleClass().add("composer-input");
         input.setStyle("-fx-padding: 4 8 4 8;");
 
@@ -906,45 +1060,146 @@ public final class ChatView extends BorderPane {
         Button actionBtn = new Button();
         actionBtn.setGraphic(Icons.svg(Icons.MIC, 20, Color.web("#8E92A4")));
         actionBtn.getStyleClass().add("icon-btn");
-        actionBtn.setTooltip(new Tooltip("Record Voice Message or Send"));
+        actionBtn.setTooltip(new Tooltip("Record Voice Message"));
 
         HBox normalComposer = new HBox(10, attachBtn, inputWrap, actionBtn);
         normalComposer.getStyleClass().add("composer-bar");
         normalComposer.setAlignment(Pos.CENTER);
         normalComposer.setDisable(thread.contact.blocked);
 
-        // Voice recording control bar: Stop, Delete, Send
-        Label recStatusLbl = new Label("Recording voice message...");
-        recStatusLbl.setStyle("-fx-text-fill: #FF453A; -fx-font-weight: bold; -fx-font-size: 13px;");
+        // Live Voice Recording Bar: indicator/play-pause preview + timer + waveform + Stop + discard + global send icon
+        Circle recDot = new Circle(5, Color.web("#FF453A"));
+        Label recTimerLbl = new Label("0:00");
+        recTimerLbl.setStyle("-fx-text-fill: #FF453A; -fx-font-weight: bold; -fx-font-size: 13px; -fx-min-width: 38px;");
+
+        StackPane previewIconCircle = new StackPane(
+            new Circle(15, Color.web(darkMode ? "#27E85A" : "#6415D5")),
+            Icons.svg(Icons.PLAY, 13, darkMode ? Color.web("#121318") : Color.WHITE)
+        );
+        Button previewPlayBtn = new Button();
+        previewPlayBtn.setGraphic(previewIconCircle);
+        previewPlayBtn.setStyle("-fx-background-color: transparent; -fx-padding: 0; -fx-cursor: hand;");
+        previewPlayBtn.setTooltip(new Tooltip("Play / Pause Voice Recording"));
+        previewPlayBtn.setVisible(false);
+        previewPlayBtn.setManaged(false);
+
+        final int recBarCount = 26;
+        Rectangle[] recBars = new Rectangle[recBarCount];
+        HBox recWaveBox = new HBox(3);
+        recWaveBox.setAlignment(Pos.CENTER_LEFT);
+        recWaveBox.setPrefHeight(26);
+        for (int i = 0; i < recBarCount; i++) {
+            Rectangle bar = new Rectangle(3, 5, Color.web("#27E85A"));
+            bar.setArcWidth(3);
+            bar.setArcHeight(3);
+            recBars[i] = bar;
+            recWaveBox.getChildren().add(bar);
+        }
         Region recSpacer = new Region();
         HBox.setHgrow(recSpacer, Priority.ALWAYS);
 
-        Button stopRecBtn = new Button("Stop");
-        stopRecBtn.getStyleClass().add("secondary-btn");
-        Button deleteRecBtn = new Button("Delete");
-        deleteRecBtn.getStyleClass().add("danger-btn");
-        deleteRecBtn.setStyle("-fx-font-weight: bold; -fx-padding: 6 12 6 12;");
-        Button sendRecBtn = new Button("Send");
-        sendRecBtn.getStyleClass().add("primary-btn");
-        sendRecBtn.setStyle("-fx-padding: 6 14 6 14;");
+        Button stopRecBtn = new Button();
+        stopRecBtn.setGraphic(Icons.recordingStopIcon(24));
+        stopRecBtn.getStyleClass().add("icon-btn");
+        stopRecBtn.setTooltip(new Tooltip("Stop Recording"));
 
-        HBox voiceBar = new HBox(10, recStatusLbl, recSpacer, stopRecBtn, deleteRecBtn, sendRecBtn);
+        Button deleteRecBtn = new Button();
+        deleteRecBtn.setGraphic(Icons.svg(Icons.DELETE_TRASH, 18, Color.web("#FF453A")));
+        deleteRecBtn.getStyleClass().add("icon-btn");
+        deleteRecBtn.setTooltip(new Tooltip("Discard Voice Recording"));
+
+        Button sendRecBtn = Icons.sendIconButton("Send Voice Message", null);
+
+        HBox voiceBar = new HBox(10, recDot, previewPlayBtn, recTimerLbl, recWaveBox, recSpacer, stopRecBtn, deleteRecBtn, sendRecBtn);
         voiceBar.getStyleClass().add("composer-bar");
         voiceBar.setAlignment(Pos.CENTER_LEFT);
 
-        StackPane bottomContainer = new StackPane(normalComposer);
+        StackPane composerSwitch = new StackPane(normalComposer);
+        VBox bottomContainer = new VBox(replyPreviewBar, composerSwitch);
+
+        final javafx.scene.media.MediaPlayer[] recPreviewPlayer = {null};
+        final boolean[] recPreviewPlaying = {false};
+
+        Runnable cleanupPreviewPlayer = () -> {
+            if (recPreviewPlayer[0] != null) {
+                try { recPreviewPlayer[0].stop(); recPreviewPlayer[0].dispose(); } catch (Exception ignored) {}
+                recPreviewPlayer[0] = null;
+            }
+            recPreviewPlaying[0] = false;
+            previewIconCircle.getChildren().set(1, Icons.svg(Icons.PLAY, 13, darkMode ? Color.web("#121318") : Color.WHITE));
+        };
+
+        previewPlayBtn.setOnAction(e -> {
+            if (pendingVoiceFile == null || !pendingVoiceFile.exists()) return;
+            if (recPreviewPlayer[0] == null) {
+                try {
+                    javafx.scene.media.Media media = new javafx.scene.media.Media(pendingVoiceFile.toURI().toString());
+                    javafx.scene.media.MediaPlayer mp = new javafx.scene.media.MediaPlayer(media);
+                    mp.currentTimeProperty().addListener((obs, o, n) -> {
+                        Duration tot = mp.getTotalDuration();
+                        if (tot != null && tot.toSeconds() > 0 && n != null) {
+                            int filled = (int) Math.round((n.toSeconds() / tot.toSeconds()) * recBarCount);
+                            Color onC = Color.web(darkMode ? "#27E85A" : "#6415D5");
+                            Color offC = Color.web(darkMode ? "#52586A" : "#B4B8C4");
+                            for (int i = 0; i < recBarCount; i++) recBars[i].setFill(i < filled ? onC : offC);
+                            int cs = (int) Math.floor(n.toSeconds());
+                            recTimerLbl.setText(String.format("%d:%02d", cs / 60, cs % 60));
+                        }
+                    });
+                    mp.setOnEndOfMedia(() -> {
+                        mp.stop();
+                        mp.seek(Duration.ZERO);
+                        recPreviewPlaying[0] = false;
+                        previewIconCircle.getChildren().set(1, Icons.svg(Icons.PLAY, 13, darkMode ? Color.web("#121318") : Color.WHITE));
+                        Color onC = Color.web("#27E85A");
+                        for (Rectangle b : recBars) b.setFill(onC);
+                    });
+                    recPreviewPlayer[0] = mp;
+                } catch (Exception ex) {
+                    MediaHelper.playWav(pendingVoiceFile.getAbsolutePath());
+                    return;
+                }
+            }
+            if (recPreviewPlaying[0]) {
+                recPreviewPlayer[0].pause();
+                recPreviewPlaying[0] = false;
+                previewIconCircle.getChildren().set(1, Icons.svg(Icons.PLAY, 13, darkMode ? Color.web("#121318") : Color.WHITE));
+            } else {
+                recPreviewPlayer[0].play();
+                recPreviewPlaying[0] = true;
+                previewIconCircle.getChildren().set(1, Icons.svg(Icons.PAUSE, 13, darkMode ? Color.web("#121318") : Color.WHITE));
+            }
+        });
 
         stopRecBtn.setOnAction(e -> {
+            if (activeRecTimer != null) {
+                activeRecTimer.stop();
+                activeRecTimer = null;
+            }
             if (isRecording && activeRecorder != null) {
                 pendingVoiceFile = activeRecorder.stop();
                 isRecording = false;
-                recStatusLbl.setText("Voice recorded (" + (pendingVoiceFile != null ? pendingVoiceFile.getName() : "ready") + ")");
-                recStatusLbl.setStyle("-fx-text-fill: #27E85A; -fx-font-weight: bold; -fx-font-size: 13px;");
-                stopRecBtn.setDisable(true);
+            }
+            recDot.setFill(Color.web("#27E85A"));
+            recTimerLbl.setStyle("-fx-text-fill: " + (darkMode ? "#27E85A;" : "#15803D;") + " -fx-font-weight: bold; -fx-font-size: 13px; -fx-min-width: 38px;");
+            stopRecBtn.setVisible(false);
+            stopRecBtn.setManaged(false);
+            previewPlayBtn.setVisible(true);
+            previewPlayBtn.setManaged(true);
+            if (pendingVoiceFile != null && pendingVoiceFile.exists()) {
+                double[] peaks = MediaHelper.extractWavPeaks(pendingVoiceFile.getAbsolutePath(), recBarCount);
+                for (int i = 0; i < recBarCount; i++) {
+                    recBars[i].setHeight(Math.max(4, Math.min(24, peaks[i] * 24.0)));
+                }
             }
         });
 
         deleteRecBtn.setOnAction(e -> {
+            cleanupPreviewPlayer.run();
+            if (activeRecTimer != null) {
+                activeRecTimer.stop();
+                activeRecTimer = null;
+            }
             if (isRecording && activeRecorder != null) {
                 pendingVoiceFile = activeRecorder.stop();
                 isRecording = false;
@@ -953,19 +1208,30 @@ public final class ChatView extends BorderPane {
                 pendingVoiceFile.delete();
             }
             pendingVoiceFile = null;
-            stopRecBtn.setDisable(false);
-            bottomContainer.getChildren().setAll(normalComposer);
+            stopRecBtn.setVisible(true);
+            stopRecBtn.setManaged(true);
+            previewPlayBtn.setVisible(false);
+            previewPlayBtn.setManaged(false);
+            composerSwitch.getChildren().setAll(normalComposer);
         });
 
         sendRecBtn.setOnAction(e -> {
+            cleanupPreviewPlayer.run();
+            if (activeRecTimer != null) {
+                activeRecTimer.stop();
+                activeRecTimer = null;
+            }
             if (isRecording && activeRecorder != null) {
                 pendingVoiceFile = activeRecorder.stop();
                 isRecording = false;
             }
             File toSend = pendingVoiceFile;
             pendingVoiceFile = null;
-            stopRecBtn.setDisable(false);
-            bottomContainer.getChildren().setAll(normalComposer);
+            stopRecBtn.setVisible(true);
+            stopRecBtn.setManaged(true);
+            previewPlayBtn.setVisible(false);
+            previewPlayBtn.setManaged(false);
+            composerSwitch.getChildren().setAll(normalComposer);
             if (toSend != null && toSend.exists()) {
                 sendMediaFile(toSend, "AUDIO", thread, messagesBox, msgScroll);
             }
@@ -981,8 +1247,9 @@ public final class ChatView extends BorderPane {
         input.textProperty().addListener((obs, o, n) -> {
             boolean hasText = n != null && !n.trim().isEmpty();
             actionBtn.setGraphic(hasText
-                ? Icons.svg(Icons.SEND, 20, Color.web("#27E85A"))
+                ? Icons.sendButtonIcon(20)
                 : Icons.svg(Icons.MIC, 20, Color.web("#8E92A4")));
+            actionBtn.setTooltip(new Tooltip(hasText ? "Send Message" : "Record Voice Message"));
             if (socketClient != null && socketClient.isOpen() && !thread.contact.isGroup) {
                 if (hasText) {
                     socketClient.sendTyping(currentUserEmail, thread.contact.id, true);
@@ -994,44 +1261,141 @@ public final class ChatView extends BorderPane {
             }
         });
 
+        java.util.function.BiConsumer<String, Models.Message> dispatchTextMessage = (bodyText, replyTarget) -> {
+            long now = System.currentTimeMillis();
+            Models.DeliveryStatus initSt = (!thread.contact.isGroup && thread.contact.online)
+                ? Models.DeliveryStatus.DELIVERED : Models.DeliveryStatus.SENT;
+            Models.Message outgoing = new Models.Message(bodyText, now, true, initSt);
+            outgoing.isPrivate = thread.privateMode;
+            if (replyTarget != null) {
+                outgoing.replyToMsgId = replyTarget.msgId;
+                outgoing.replyToSender = replyTarget.outgoing ? "You"
+                    : (thread.contact.isGroup && replyTarget.senderName != null && !replyTarget.senderName.isBlank()
+                        ? cleanSenderUsername(replyTarget.senderName)
+                        : thread.contact.getDisplayName());
+                String snippet = (replyTarget.text != null && !replyTarget.text.isEmpty())
+                    ? replyTarget.text
+                    : (replyTarget.attachmentName != null ? replyTarget.attachmentName : "Voice Message");
+                outgoing.replyToPreview = snippet.length() > 80 ? snippet.substring(0, 77) + "..." : snippet;
+            }
+            if (thread.privateMode) {
+                thread.secretMessages.add(outgoing);
+            } else {
+                thread.messages.add(outgoing);
+            }
+            if (thread.privateMode && thread.secretMessages.size() == 1) {
+                messagesBox.getChildren().clear();
+            }
+            messagesBox.getChildren().add(createBubbleRow(outgoing, thread));
+            refreshRecentChats();
+            Platform.runLater(() -> msgScroll.setVvalue(1.0));
+
+            if (socketClient != null && socketClient.isOpen()) {
+                String wireBody = Models.Message.encodeWireBody(outgoing);
+                if (thread.contact.isGroup) {
+                    String gid = thread.contact.id.substring("group:".length());
+                    socketClient.sendGroupMessage(gid, currentUserEmail, currentUserName, now, outgoing.msgId, wireBody);
+                } else {
+                    socketClient.sendTyping(currentUserEmail, thread.contact.id, false);
+                    socketClient.sendDirectMessage(currentUserEmail, thread.contact.id, now, outgoing.msgId, wireBody, thread.privateMode);
+                }
+            }
+        };
+
+        this.activeReplyHandler = targetMsg -> {
+            replyingTo[0] = targetMsg;
+            String who = targetMsg.outgoing ? "Replying to yourself"
+                : "Replying to " + (thread.contact.isGroup && targetMsg.senderName != null && !targetMsg.senderName.isBlank()
+                    ? cleanSenderUsername(targetMsg.senderName)
+                    : thread.contact.getDisplayName());
+            String snippet = (targetMsg.text != null && !targetMsg.text.isEmpty())
+                ? targetMsg.text
+                : (targetMsg.attachmentName != null ? targetMsg.attachmentName : "Voice Message");
+            replyWhoLbl.setText(who);
+            if (EmojiUtil.containsEmoji(snippet)) {
+                Color subColor = darkMode ? Color.web("#9CA3AF") : Color.web("#52525B");
+                javafx.scene.text.TextFlow rf = EmojiUtil.buildMessageFlow(snippet, 13, subColor, 440);
+                rf.setMaxWidth(440);
+                rf.setMaxHeight(24);
+                rf.setClip(new Rectangle(440, 24));
+                replySnippetSlot.getChildren().setAll(rf);
+            } else {
+                Label replySnippetLbl = new Label(snippet);
+                replySnippetLbl.getStyleClass().add("row-subtitle");
+                replySnippetLbl.setMaxWidth(460);
+                replySnippetSlot.getChildren().setAll(replySnippetLbl);
+            }
+            replyPreviewBar.setVisible(true);
+            replyPreviewBar.setManaged(true);
+            input.requestFocus();
+        };
+
+        this.activeEmojiReplyHandler = (targetMsg, em) -> {
+            if (thread.contact.blocked || em == null || em.isBlank()) return;
+            dispatchTextMessage.accept(em, targetMsg);
+        };
+
+        if (thread.privateMode && visibleMessages.isEmpty()) {
+            Label isoHint = new Label("Secret Chat — Messages here are completely isolated from normal chat history.");
+            isoHint.getStyleClass().add("row-subtitle");
+            isoHint.setWrapText(true);
+            isoHint.setPadding(new Insets(24));
+            messagesBox.getChildren().add(isoHint);
+        } else {
+            for (Models.Message msg : visibleMessages) {
+                messagesBox.getChildren().add(createBubbleRow(msg, thread));
+            }
+        }
+
+        Platform.runLater(() -> msgScroll.setVvalue(1.0));
+
         Runnable sendAction = () -> {
             if (thread.contact.blocked) return;
             String text = input.getText() == null ? "" : input.getText().trim();
             if (!text.isEmpty()) {
                 typingStopTimer.stop();
-                long now = System.currentTimeMillis();
-                Models.DeliveryStatus initSt = (!thread.contact.isGroup && thread.contact.online)
-                    ? Models.DeliveryStatus.DELIVERED : Models.DeliveryStatus.SENT;
-                Models.Message outgoing = new Models.Message(text, now, true, initSt);
-                outgoing.isPrivate = thread.privateMode;
-                thread.messages.add(outgoing);
-                messagesBox.getChildren().add(createBubbleRow(outgoing, thread));
+                Models.Message replyTarget = replyingTo[0];
+                replyingTo[0] = null;
+                replyPreviewBar.setVisible(false);
+                replyPreviewBar.setManaged(false);
                 input.clear();
-                refreshRecentChats();
-                Platform.runLater(() -> msgScroll.setVvalue(1.0));
-
-                if (socketClient != null && socketClient.isOpen()) {
-                    if (thread.contact.isGroup) {
-                        String gid = thread.contact.id.substring("group:".length());
-                        socketClient.sendGroupMessage(gid, currentUserEmail, currentUserName, now, outgoing.msgId, text);
-                    } else {
-                        socketClient.sendTyping(currentUserEmail, thread.contact.id, false);
-                        socketClient.sendDirectMessage(currentUserEmail, thread.contact.id, now, outgoing.msgId, text, thread.privateMode);
-                    }
-                }
+                dispatchTextMessage.accept(text, replyTarget);
                 return;
             }
 
-            // Mic pressed: show Stop, Delete, Send bar
+            // Mic pressed: start live recording with amplitude waveform, timer, and Stop button
             try {
+                cleanupPreviewPlayer.run();
                 activeRecorder = new MediaHelper.VoiceRecorder();
                 activeRecorder.start();
                 isRecording = true;
                 pendingVoiceFile = null;
-                recStatusLbl.setText("Recording voice message...");
-                recStatusLbl.setStyle("-fx-text-fill: #FF453A; -fx-font-weight: bold; -fx-font-size: 13px;");
-                stopRecBtn.setDisable(false);
-                bottomContainer.getChildren().setAll(voiceBar);
+                recDot.setFill(Color.web("#FF453A"));
+                recTimerLbl.setStyle("-fx-text-fill: #FF453A; -fx-font-weight: bold; -fx-font-size: 13px; -fx-min-width: 38px;");
+                stopRecBtn.setVisible(true);
+                stopRecBtn.setManaged(true);
+                previewPlayBtn.setVisible(false);
+                previewPlayBtn.setManaged(false);
+                long recStart = System.currentTimeMillis();
+                recTimerLbl.setText("0:00");
+                for (Rectangle bar : recBars) {
+                    bar.setHeight(5);
+                    bar.setFill(Color.web("#27E85A"));
+                }
+
+                if (activeRecTimer != null) activeRecTimer.stop();
+                activeRecTimer = new javafx.animation.Timeline(new javafx.animation.KeyFrame(Duration.millis(70), ev -> {
+                    long sec = Math.max(0, (System.currentTimeMillis() - recStart) / 1000);
+                    recTimerLbl.setText(String.format("%d:%02d", sec / 60, sec % 60));
+                    double lvl = activeRecorder != null ? activeRecorder.getCurrentLevel() : 0.1;
+                    for (int i = 0; i < recBars.length - 1; i++) {
+                        recBars[i].setHeight(recBars[i + 1].getHeight());
+                    }
+                    recBars[recBars.length - 1].setHeight(Math.max(4, Math.min(24, lvl * 24.0)));
+                }));
+                activeRecTimer.setCycleCount(javafx.animation.Animation.INDEFINITE);
+                activeRecTimer.play();
+                composerSwitch.getChildren().setAll(voiceBar);
             } catch (Exception ex) {
                 Alert a = new Alert(Alert.AlertType.WARNING, ex.getMessage(), ButtonType.OK);
                 a.setHeaderText(null);
@@ -1108,7 +1472,13 @@ public final class ChatView extends BorderPane {
             Models.DeliveryStatus st = (!thread.contact.isGroup && thread.contact.online)
                 ? Models.DeliveryStatus.DELIVERED : Models.DeliveryStatus.SENT;
             Models.Message att = Models.Message.media(null, mediaType, name, size, localCopy.toAbsolutePath().toString(), now, true, st, Color.web("#6415D5"));
-            thread.messages.add(att);
+            att.isPrivate = thread.privateMode;
+            if (thread.privateMode) {
+                thread.secretMessages.add(att);
+                if (thread.secretMessages.size() == 1) messagesBox.getChildren().clear();
+            } else {
+                thread.messages.add(att);
+            }
             messagesBox.getChildren().add(createBubbleRow(att, thread));
             refreshRecentChats();
             Platform.runLater(() -> msgScroll.setVvalue(1.0));
@@ -1125,7 +1495,7 @@ public final class ChatView extends BorderPane {
 
     private void promptAddGroupMember(Models.ChatThread groupThread) {
         List<Models.Contact> candidates = contacts.stream()
-            .filter(c -> !c.isGroup && !groupThread.contact.groupMembers.contains(c.id))
+            .filter(c -> !c.isGroup && !c.blocked && !groupThread.contact.groupMembers.contains(c.id))
             .toList();
         if (candidates.isEmpty()) {
             Alert a = new Alert(Alert.AlertType.INFORMATION, "All your contacts are already in this group.", ButtonType.OK);
@@ -1133,24 +1503,68 @@ public final class ChatView extends BorderPane {
             a.showAndWait();
             return;
         }
-        ChoiceDialog<Models.Contact> dlg = new ChoiceDialog<>(candidates.get(0), candidates);
+        Stage dlg = new Stage();
+        dlg.initModality(javafx.stage.Modality.APPLICATION_MODAL);
+        if (getScene() != null && getScene().getWindow() != null) dlg.initOwner(getScene().getWindow());
         dlg.setTitle("Add Member");
-        dlg.setHeaderText("Add a contact to " + groupThread.contact.getFullName());
-        ThemeHelper.styleDialog(dlg, darkMode);
-        dlg.showAndWait().ifPresent(chosen -> {
+        Icons.applyStageIcon(dlg);
+
+        Label hdr = new Label("Add a contact to " + groupThread.contact.getDisplayName());
+        hdr.getStyleClass().add("row-title");
+
+        ListView<Models.Contact> listView = new ListView<>();
+        listView.getItems().addAll(candidates);
+        listView.getSelectionModel().selectFirst();
+        listView.setPrefHeight(220);
+        listView.setCellFactory(lv -> new ListCell<>() {
+            @Override
+            protected void updateItem(Models.Contact item, boolean empty) {
+                super.updateItem(item, empty);
+                if (empty || item == null) {
+                    setText(null);
+                    setGraphic(null);
+                } else {
+                    setText(null);
+                    setGraphic(Icons.personRow(item, 32, null));
+                    setPadding(new Insets(6, 10, 6, 10));
+                }
+            }
+        });
+
+        Button confirmSendBtn = Icons.sendIconButton("Add Selected Contact", () -> {
+            Models.Contact chosen = listView.getSelectionModel().getSelectedItem();
+            if (chosen == null) return;
             String gid = groupThread.contact.id.substring("group:".length());
             CloudSession.addGroupMember(gid, chosen.id);
             groupThread.contact.groupMembers.add(chosen.id);
             groupThread.contact.status = groupThread.contact.groupMembers.size() + " members";
             if (socketClient != null && socketClient.isOpen()) {
                 long now = System.currentTimeMillis();
-                String notice = "You have been added to " + groupThread.contact.getFullName();
+                String notice = "You have been added to " + groupThread.contact.getDisplayName();
                 Models.Message sysMsg = new Models.Message(notice, now, true, Models.DeliveryStatus.DELIVERED);
                 groupThread.messages.add(sysMsg);
                 socketClient.sendGroupMessage(gid, currentUserEmail, currentUserName, now, sysMsg.msgId, notice);
             }
             rightPane.getChildren().setAll(buildConversationPane(groupThread));
+            dlg.close();
         });
+        Button cancelBtn = new Button("Cancel");
+        cancelBtn.getStyleClass().add("secondary-btn");
+        cancelBtn.setOnAction(e -> dlg.close());
+
+        Region sp = new Region();
+        HBox.setHgrow(sp, Priority.ALWAYS);
+        HBox footer = new HBox(10, confirmSendBtn, sp, cancelBtn);
+        footer.setAlignment(Pos.CENTER_LEFT);
+
+        VBox content = new VBox(12, hdr, listView, footer);
+        content.getStyleClass().add("grouped-bg");
+        content.setPadding(new Insets(16));
+
+        Scene scene = new Scene(content, 380, 340);
+        ThemeHelper.styleScene(scene, darkMode);
+        dlg.setScene(scene);
+        dlg.showAndWait();
     }
 
     private void confirmLeaveGroup(Models.ChatThread groupThread) {
@@ -1194,8 +1608,31 @@ public final class ChatView extends BorderPane {
 
         if (thread.contact.isGroup && !msg.outgoing && msg.senderName != null && !msg.senderName.isBlank()) {
             Label sLbl = new Label(cleanSenderUsername(msg.senderName));
-            sLbl.setStyle("-fx-font-size: 11px; -fx-font-weight: bold; -fx-text-fill: #27E85A;");
+            sLbl.setStyle("-fx-font-size: 11px; -fx-font-weight: bold; -fx-text-fill: " + (darkMode ? "#27E85A;" : "#15803D;"));
             bubble.getChildren().add(sLbl);
+        }
+
+        if (msg.replyToPreview != null && !msg.replyToPreview.isBlank()) {
+            Label rWho = new Label(msg.replyToSender != null && !msg.replyToSender.isBlank() ? msg.replyToSender : "Reply");
+            rWho.setStyle("-fx-font-size: 11px; -fx-font-weight: bold; -fx-text-fill: " + (darkMode ? "#27E85A;" : "#6415D5;"));
+            Node rContent;
+            if (EmojiUtil.containsEmoji(msg.replyToPreview)) {
+                Color subColor = darkMode ? Color.web("#9CA3AF") : Color.web("#52525B");
+                javafx.scene.text.TextFlow rf = EmojiUtil.buildMessageFlow(msg.replyToPreview, 13, subColor, 300);
+                rf.setMaxWidth(310);
+                rContent = rf;
+            } else {
+                Label rTxt = new Label(msg.replyToPreview);
+                rTxt.getStyleClass().add("row-subtitle");
+                rTxt.setWrapText(true);
+                rTxt.setMaxWidth(310);
+                rContent = rTxt;
+            }
+            VBox quoteBox = new VBox(2, rWho, rContent);
+            quoteBox.getStyleClass().add("reply-quote");
+            quoteBox.setStyle("-fx-cursor: hand;");
+            quoteBox.setOnMouseClicked(e -> scrollToMessage(msg.replyToMsgId));
+            bubble.getChildren().add(quoteBox);
         }
 
         if (msg.attachmentName != null) {
@@ -1211,12 +1648,12 @@ public final class ChatView extends BorderPane {
                 Label cap = new Label(msg.attachmentName + " \u2022 " + msg.attachmentSize);
                 cap.getStyleClass().add("row-time");
                 bubble.getChildren().addAll(iv, cap);
+            } else if ("AUDIO".equals(msg.mediaType)) {
+                bubble.getChildren().add(buildVoiceBubblePlayer(msg));
             } else {
                 StackPane iconBox;
                 if ("VIDEO".equals(msg.mediaType)) {
                     iconBox = new StackPane(new Circle(22, Color.web("#6415D5")), Icons.svg(Icons.PLAY, 20, Color.WHITE));
-                } else if ("AUDIO".equals(msg.mediaType)) {
-                    iconBox = new StackPane(new Circle(22, Color.web("#27E85A")), Icons.svg(Icons.MUSIC, 20, Color.web("#121318")));
                 } else {
                     Rectangle thumb = new Rectangle(44, 44, Color.web("#6415D5"));
                     thumb.setArcWidth(10);
@@ -1224,7 +1661,7 @@ public final class ChatView extends BorderPane {
                     iconBox = new StackPane(thumb, Icons.svg(Icons.DOC, 20, Color.WHITE));
                 }
                 Label fName = new Label(msg.attachmentName);
-                fName.setStyle("-fx-font-size: 13px; -fx-font-weight: bold; -fx-text-fill: #27E85A;");
+                fName.setStyle("-fx-font-size: 13px; -fx-font-weight: bold; -fx-text-fill: " + (darkMode ? "#27E85A;" : "#15803D;"));
                 Label fSize = new Label((msg.mediaType != null ? msg.mediaType : "FILE") + " \u2022 " + msg.attachmentSize);
                 fSize.getStyleClass().add("row-time");
                 VBox fMeta = new VBox(3, fName, fSize);
@@ -1232,13 +1669,7 @@ public final class ChatView extends BorderPane {
                 HBox attRow = new HBox(10, iconBox, fMeta);
                 attRow.setAlignment(Pos.CENTER_LEFT);
                 attRow.setStyle("-fx-cursor: hand;");
-                attRow.setOnMouseClicked(e -> {
-                    if ("AUDIO".equals(msg.mediaType) && msg.attachmentName.toLowerCase().endsWith(".wav")) {
-                        MediaHelper.playWav(msg.attachmentPath);
-                    } else {
-                        openExternalFile(msg.attachmentPath);
-                    }
-                });
+                attRow.setOnMouseClicked(e -> openExternalFile(msg.attachmentPath));
                 bubble.getChildren().add(attRow);
             }
         }
@@ -1294,6 +1725,10 @@ public final class ChatView extends BorderPane {
             });
 
             ContextMenu textCtx = new ContextMenu();
+            MenuItem tReply = new MenuItem("Reply");
+            tReply.setOnAction(e -> {
+                if (activeReplyHandler != null) activeReplyHandler.accept(msg);
+            });
             MenuItem tCopy = new MenuItem("Copy");
             tCopy.setOnAction(e -> {
                 String sel = body.getSelectedText();
@@ -1308,12 +1743,17 @@ public final class ChatView extends BorderPane {
             tFwd.setOnAction(e -> promptForwardMessage(msg));
             MenuItem tPin = new MenuItem("Pin Message");
             tPin.setOnAction(e -> {
-                thread.pinnedMsgId = msg.msgId;
-                thread.pinnedPreview = msg.text;
-                if (socketClient != null) socketClient.sendPin(currentUserEmail, thread.contact.id, msg.text);
+                if (thread.privateMode) {
+                    thread.secretPinnedMsgId = msg.msgId;
+                    thread.secretPinnedPreview = msg.text;
+                } else {
+                    thread.pinnedMsgId = msg.msgId;
+                    thread.pinnedPreview = msg.text;
+                    if (socketClient != null) socketClient.sendPin(currentUserEmail, thread.contact.id, msg.text);
+                }
                 rightPane.getChildren().setAll(buildConversationPane(thread));
             });
-            textCtx.getItems().addAll(tCopy, tAll, new SeparatorMenuItem(), tFwd, tPin);
+            textCtx.getItems().addAll(tReply, tCopy, tAll, new SeparatorMenuItem(), tFwd, tPin);
             body.setContextMenu(textCtx);
 
             if (hasEmoji) {
@@ -1355,8 +1795,12 @@ public final class ChatView extends BorderPane {
         timeRow.setAlignment(Pos.CENTER_RIGHT);
         bubble.getChildren().add(timeRow);
 
-        // Right-click ContextMenu: Copy, Forward, Pin
+        // Right-click ContextMenu: Reply, Copy, Forward, Pin
         ContextMenu ctx = new ContextMenu();
+        MenuItem replyItem = new MenuItem("Reply");
+        replyItem.setOnAction(e -> {
+            if (activeReplyHandler != null) activeReplyHandler.accept(msg);
+        });
         MenuItem copyItem = new MenuItem("Copy Message");
         copyItem.setOnAction(e -> {
             ClipboardContent cc = new ClipboardContent();
@@ -1368,19 +1812,193 @@ public final class ChatView extends BorderPane {
         MenuItem pinItem = new MenuItem("Pin Message");
         pinItem.setOnAction(e -> {
             String preview = (msg.text != null && !msg.text.isEmpty()) ? msg.text : msg.attachmentName;
-            thread.pinnedMsgId = msg.msgId;
-            thread.pinnedPreview = preview;
-            if (socketClient != null) socketClient.sendPin(currentUserEmail, thread.contact.id, preview);
+            if (thread.privateMode) {
+                thread.secretPinnedMsgId = msg.msgId;
+                thread.secretPinnedPreview = preview;
+            } else {
+                thread.pinnedMsgId = msg.msgId;
+                thread.pinnedPreview = preview;
+                if (socketClient != null) socketClient.sendPin(currentUserEmail, thread.contact.id, preview);
+            }
             rightPane.getChildren().setAll(buildConversationPane(thread));
         });
-        ctx.getItems().addAll(copyItem, forwardItem, pinItem);
+        ctx.getItems().addAll(replyItem, copyItem, forwardItem, pinItem);
         bubble.setOnContextMenuRequested(e -> ctx.show(bubble, e.getScreenX(), e.getScreenY()));
 
-        HBox row = new HBox(bubble);
+        // Hover quick actions: Reply icon + Emoji quick-reply icon
+        Button inlineReplyBtn = new Button();
+        inlineReplyBtn.setGraphic(Icons.replyIcon(darkMode, 15));
+        inlineReplyBtn.getStyleClass().add("hover-action-btn");
+        inlineReplyBtn.setTooltip(new Tooltip("Reply"));
+        inlineReplyBtn.setOnAction(e -> {
+            if (activeReplyHandler != null) activeReplyHandler.accept(msg);
+        });
+
+        Button emojiReplyBtn = new Button();
+        emojiReplyBtn.setGraphic(Icons.svg(Icons.EMOJI, 15, Color.web(darkMode ? "#E5E7EB" : "#374151")));
+        emojiReplyBtn.getStyleClass().add("hover-action-btn");
+        emojiReplyBtn.setTooltip(new Tooltip("Emoji Reply"));
+        emojiReplyBtn.setOnAction(e -> EmojiPicker.show(emojiReplyBtn, darkMode, em -> {
+            if (activeEmojiReplyHandler != null) activeEmojiReplyHandler.accept(msg, em);
+        }));
+
+        HBox hoverActions = new HBox(4, inlineReplyBtn, emojiReplyBtn);
+        hoverActions.setAlignment(Pos.CENTER);
+        hoverActions.setOpacity(0.0);
+        hoverActions.setMouseTransparent(true);
+
+        HBox row = msg.outgoing ? new HBox(6, hoverActions, bubble) : new HBox(6, bubble, hoverActions);
         row.setAlignment(msg.outgoing ? Pos.CENTER_RIGHT : Pos.CENTER_LEFT);
+        row.setOnMouseEntered(e -> {
+            hoverActions.setOpacity(1.0);
+            hoverActions.setMouseTransparent(false);
+        });
+        row.setOnMouseExited(e -> {
+            hoverActions.setOpacity(0.0);
+            hoverActions.setMouseTransparent(true);
+        });
         if (msg.msgId != null) {
             bubbleNodeByMsgId.put(msg.msgId, row);
         }
+        return row;
+    }
+
+    private HBox buildVoiceBubblePlayer(Models.Message msg) {
+        final int barCount = 26;
+        double[] peaks = MediaHelper.extractWavPeaks(msg.attachmentPath, barCount);
+        Rectangle[] waveBars = new Rectangle[barCount];
+        HBox waveBox = new HBox(2.5);
+        waveBox.setAlignment(Pos.CENTER_LEFT);
+        waveBox.setPrefHeight(28);
+        waveBox.setStyle("-fx-cursor: hand;");
+
+        Color activeBarColor = Color.web(darkMode ? "#27E85A" : "#6415D5");
+        Color idleBarColor = Color.web(darkMode ? "#52586A" : "#B4B8C4");
+        for (int i = 0; i < barCount; i++) {
+            double h = Math.max(4, Math.min(24, peaks[i] * 24.0));
+            Rectangle r = new Rectangle(3, h, idleBarColor);
+            r.setArcWidth(3);
+            r.setArcHeight(3);
+            waveBars[i] = r;
+            waveBox.getChildren().add(r);
+        }
+
+        Button playPauseBtn = new Button();
+        StackPane playCircle = new StackPane(
+            new Circle(16, Color.web(darkMode ? "#27E85A" : "#6415D5")),
+            Icons.svg(Icons.PLAY, 14, darkMode ? Color.web("#121318") : Color.WHITE)
+        );
+        playPauseBtn.setGraphic(playCircle);
+        playPauseBtn.setStyle("-fx-background-color: transparent; -fx-padding: 0; -fx-cursor: hand;");
+
+        Label timeLbl = new Label(msg.attachmentSize != null && !msg.attachmentSize.isBlank() ? "0:00" : "0:00");
+        timeLbl.getStyleClass().add("row-time");
+
+        double[] speeds = {1.0, 1.5, 2.0};
+        int[] speedIdx = {0};
+        Button speedBtn = new Button("1x");
+        speedBtn.getStyleClass().add("voice-speed-btn");
+        speedBtn.setTooltip(new Tooltip("Playback Speed"));
+
+        final javafx.scene.media.MediaPlayer[] localPlayer = {null};
+        final boolean[] playing = {false};
+
+        Runnable setIconPlay = () -> playCircle.getChildren().set(1,
+            Icons.svg(Icons.PLAY, 14, darkMode ? Color.web("#121318") : Color.WHITE));
+        Runnable setIconPause = () -> playCircle.getChildren().set(1,
+            Icons.svg(Icons.PAUSE, 14, darkMode ? Color.web("#121318") : Color.WHITE));
+
+        Runnable updateWaveFraction = () -> {
+            if (localPlayer[0] == null || localPlayer[0].getTotalDuration() == null) return;
+            double total = localPlayer[0].getTotalDuration().toSeconds();
+            double cur = localPlayer[0].getCurrentTime() == null ? 0 : localPlayer[0].getCurrentTime().toSeconds();
+            if (total > 0) {
+                int filled = (int) Math.round((cur / total) * barCount);
+                for (int i = 0; i < barCount; i++) {
+                    waveBars[i].setFill(i < filled ? activeBarColor : idleBarColor);
+                }
+                int cs = (int) Math.floor(cur);
+                timeLbl.setText(String.format("%d:%02d", cs / 60, cs % 60));
+            }
+        };
+
+        Runnable ensurePlayer = () -> {
+            if (localPlayer[0] != null || msg.attachmentPath == null) return;
+            File f = new File(msg.attachmentPath);
+            if (!f.exists()) return;
+            try {
+                javafx.scene.media.Media media = new javafx.scene.media.Media(f.toURI().toString());
+                javafx.scene.media.MediaPlayer mp = new javafx.scene.media.MediaPlayer(media);
+                mp.setRate(speeds[speedIdx[0]]);
+                mp.currentTimeProperty().addListener((obs, o, n) -> updateWaveFraction.run());
+                mp.setOnReady(() -> {
+                    Duration tot = mp.getTotalDuration();
+                    if (tot != null && !tot.isUnknown()) {
+                        int ts = (int) Math.floor(tot.toSeconds());
+                        timeLbl.setText(String.format("%d:%02d", ts / 60, ts % 60));
+                    }
+                });
+                mp.setOnEndOfMedia(() -> {
+                    mp.stop();
+                    mp.seek(Duration.ZERO);
+                    playing[0] = false;
+                    setIconPlay.run();
+                    for (Rectangle r : waveBars) r.setFill(idleBarColor);
+                    Duration tot = mp.getTotalDuration();
+                    int ts = tot != null && !tot.isUnknown() ? (int) Math.floor(tot.toSeconds()) : 0;
+                    timeLbl.setText(String.format("%d:%02d", ts / 60, ts % 60));
+                });
+                localPlayer[0] = mp;
+            } catch (Exception ex) {
+                MediaHelper.playWav(msg.attachmentPath);
+            }
+        };
+
+        playPauseBtn.setOnAction(e -> {
+            ensurePlayer.run();
+            if (localPlayer[0] == null) return;
+            if (playing[0]) {
+                localPlayer[0].pause();
+                playing[0] = false;
+                setIconPlay.run();
+            } else {
+                if (activeVoicePlayer != null && activeVoicePlayer != localPlayer[0]) {
+                    try { activeVoicePlayer.pause(); } catch (Exception ignored) {}
+                    if (activeVoiceResetUi != null) activeVoiceResetUi.run();
+                }
+                activeVoicePlayer = localPlayer[0];
+                activeVoiceResetUi = () -> {
+                    playing[0] = false;
+                    setIconPlay.run();
+                };
+                localPlayer[0].setRate(speeds[speedIdx[0]]);
+                localPlayer[0].play();
+                playing[0] = true;
+                setIconPause.run();
+            }
+        });
+
+        speedBtn.setOnAction(e -> {
+            speedIdx[0] = (speedIdx[0] + 1) % speeds.length;
+            double sp = speeds[speedIdx[0]];
+            speedBtn.setText(sp == 1.0 ? "1x" : (sp == 1.5 ? "1.5x" : "2x"));
+            if (localPlayer[0] != null) localPlayer[0].setRate(sp);
+        });
+
+        waveBox.setOnMouseClicked(e -> {
+            ensurePlayer.run();
+            if (localPlayer[0] != null && localPlayer[0].getTotalDuration() != null && !localPlayer[0].getTotalDuration().isUnknown()) {
+                double frac = Math.max(0.0, Math.min(1.0, e.getX() / Math.max(1.0, waveBox.getWidth())));
+                localPlayer[0].seek(localPlayer[0].getTotalDuration().multiply(frac));
+                updateWaveFraction.run();
+            }
+        });
+
+        VBox midCol = new VBox(3, waveBox, timeLbl);
+        midCol.setAlignment(Pos.CENTER_LEFT);
+        HBox row = new HBox(10, playPauseBtn, midCol, speedBtn);
+        row.setAlignment(Pos.CENTER_LEFT);
+        row.setPadding(new Insets(2, 2, 2, 0));
         return row;
     }
 
@@ -1396,25 +2014,57 @@ public final class ChatView extends BorderPane {
         double targetY = Math.max(0.0, row.getBoundsInParent().getMinY() - 24);
         activeMsgScroll.setVvalue(Math.min(1.0, targetY / maxScroll));
 
-        if (row instanceof HBox hbox && !hbox.getChildren().isEmpty()) {
-            Node bubble = hbox.getChildren().get(0);
-            if (!bubble.getStyleClass().contains("bubble-highlighted")) {
-                bubble.getStyleClass().add("bubble-highlighted");
+        if (row instanceof HBox hbox) {
+            for (Node child : hbox.getChildren()) {
+                if (child.getStyleClass().contains("bubble-in") || child.getStyleClass().contains("bubble-out")) {
+                    if (!child.getStyleClass().contains("bubble-highlighted")) {
+                        child.getStyleClass().add("bubble-highlighted");
+                    }
+                    PauseTransition flash = new PauseTransition(Duration.seconds(1.8));
+                    flash.setOnFinished(e -> child.getStyleClass().remove("bubble-highlighted"));
+                    flash.play();
+                    break;
+                }
             }
-            PauseTransition flash = new PauseTransition(Duration.seconds(1.8));
-            flash.setOnFinished(e -> bubble.getStyleClass().remove("bubble-highlighted"));
-            flash.play();
         }
     }
 
     private void promptForwardMessage(Models.Message msg) {
-        if (contacts.isEmpty()) return;
-        ChoiceDialog<Models.Contact> dlg = new ChoiceDialog<>(contacts.get(0), contacts);
+        List<Models.Contact> forwardTargets = contacts.stream().filter(c -> !c.blocked).toList();
+        if (forwardTargets.isEmpty()) return;
+
+        Stage dlg = new Stage();
+        dlg.initModality(javafx.stage.Modality.APPLICATION_MODAL);
+        if (getScene() != null && getScene().getWindow() != null) dlg.initOwner(getScene().getWindow());
         dlg.setTitle("Forward Message");
-        dlg.setHeaderText("Choose a contact or group to forward to:");
-        ThemeHelper.styleDialog(dlg, darkMode);
-        UITheme.themeDialog(dlg);
-        dlg.showAndWait().ifPresent(target -> {
+        Icons.applyStageIcon(dlg);
+
+        Label hdr = new Label("Choose a contact or group:");
+        hdr.getStyleClass().add("row-title");
+
+        ListView<Models.Contact> listView = new ListView<>();
+        listView.getItems().addAll(forwardTargets);
+        listView.getSelectionModel().selectFirst();
+        listView.setPrefHeight(220);
+        listView.setCellFactory(lv -> new ListCell<>() {
+            @Override
+            protected void updateItem(Models.Contact item, boolean empty) {
+                super.updateItem(item, empty);
+                if (empty || item == null) {
+                    setText(null);
+                    setGraphic(null);
+                } else {
+                    setText(null);
+                    setGraphic(Icons.personRow(item, 32, null));
+                    setPadding(new Insets(6, 10, 6, 10));
+                }
+            }
+        });
+
+        Button confirmSendBtn = Icons.sendIconButton("Send Forwarded Message", () -> {
+            Models.Contact target = listView.getSelectionModel().getSelectedItem();
+            if (target == null) return;
+            dlg.close();
             openChatWithContact(target, false);
             long now = System.currentTimeMillis();
             if (msg.attachmentPath != null && new File(msg.attachmentPath).exists()) {
@@ -1433,6 +2083,23 @@ public final class ChatView extends BorderPane {
                 refreshRecentChats();
             }
         });
+        Button cancelBtn = new Button("Cancel");
+        cancelBtn.getStyleClass().add("secondary-btn");
+        cancelBtn.setOnAction(e -> dlg.close());
+
+        Region sp = new Region();
+        HBox.setHgrow(sp, Priority.ALWAYS);
+        HBox footer = new HBox(10, confirmSendBtn, sp, cancelBtn);
+        footer.setAlignment(Pos.CENTER_LEFT);
+
+        VBox content = new VBox(12, hdr, listView, footer);
+        content.getStyleClass().add("grouped-bg");
+        content.setPadding(new Insets(16));
+
+        Scene scene = new Scene(content, 380, 340);
+        ThemeHelper.styleScene(scene, darkMode);
+        dlg.setScene(scene);
+        dlg.showAndWait();
     }
 
     private void openImagePreview(String path, String title) {
@@ -1440,6 +2107,7 @@ public final class ChatView extends BorderPane {
         if (!f.exists()) return;
         Stage preview = new Stage();
         preview.setTitle(title);
+        Icons.applyStageIcon(preview);
         ImageView iv = new ImageView(new Image(f.toURI().toString()));
         iv.setPreserveRatio(true);
         iv.setFitWidth(720);

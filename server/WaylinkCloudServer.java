@@ -1,6 +1,7 @@
 package server;
 
 import chatapp.EmailService;
+import chatapp.JwtUtil;
 import chatapp.SecurityUtil;
 import org.java_websocket.WebSocket;
 import org.java_websocket.handshake.ClientHandshake;
@@ -9,6 +10,8 @@ import org.java_websocket.server.WebSocketServer;
 import java.net.InetSocketAddress;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.SecureRandom;
 import java.sql.*;
 import java.time.Instant;
 import java.util.*;
@@ -18,10 +21,13 @@ public final class WaylinkCloudServer extends WebSocketServer {
 
     private final Map<String, WebSocket> onlineByEmail = new ConcurrentHashMap<>();
     private final Map<WebSocket, String> emailBySocket = new ConcurrentHashMap<>();
+    private final Map<Long, WebSocket> socketBySessionId = new ConcurrentHashMap<>();
+    private final Map<WebSocket, Long> sessionIdBySocket = new ConcurrentHashMap<>();
 
     private String jdbcUrl;
     private String dbUser;
     private String dbPass;
+    private byte[] jwtSecretKey;
 
     public WaylinkCloudServer(int port) {
         super(new InetSocketAddress("0.0.0.0", port));
@@ -85,6 +91,30 @@ public final class WaylinkCloudServer extends WebSocketServer {
                 st.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS avatar_b64 TEXT DEFAULT ''");
                 st.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS two_factor_enabled BOOLEAN DEFAULT TRUE");
                 st.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS hide_phone BOOLEAN DEFAULT FALSE");
+                st.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS session_ttl_days INT DEFAULT 30");
+
+                st.execute("""
+                    CREATE TABLE IF NOT EXISTS user_sessions (
+                        id BIGSERIAL PRIMARY KEY,
+                        user_id BIGINT NOT NULL,
+                        device_id VARCHAR(255) NOT NULL,
+                        refresh_token_hash TEXT NOT NULL,
+                        ip_address VARCHAR(45),
+                        device_name VARCHAR(255),
+                        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                        last_active_at TIMESTAMP,
+                        expires_at TIMESTAMP,
+                        revoked BOOLEAN DEFAULT FALSE
+                    )
+                """);
+                st.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_user_sessions_user_device ON user_sessions (user_id, device_id)");
+
+                st.execute("""
+                    CREATE TABLE IF NOT EXISTS server_secrets (
+                        key_name VARCHAR(64) PRIMARY KEY,
+                        secret_b64 TEXT NOT NULL
+                    )
+                """);
 
                 st.execute("""
                     CREATE TABLE IF NOT EXISTS user_contacts (
@@ -139,6 +169,7 @@ public final class WaylinkCloudServer extends WebSocketServer {
                 st.execute("ALTER TABLE messages ADD COLUMN IF NOT EXISTS msg_id VARCHAR(64) DEFAULT ''");
                 st.execute("ALTER TABLE messages ADD COLUMN IF NOT EXISTS status VARCHAR(16) DEFAULT 'SENT'");
             }
+            initJwtSecret();
             System.out.println("[waylink-cloud] PostgreSQL connected.");
         } catch (Exception e) {
             System.err.println("[waylink-cloud] DB init error: " + e.getMessage());
@@ -154,6 +185,10 @@ public final class WaylinkCloudServer extends WebSocketServer {
 
     @Override
     public void onClose(WebSocket conn, int code, String reason, boolean remote) {
+        Long sid = sessionIdBySocket.remove(conn);
+        if (sid != null) {
+            socketBySessionId.remove(sid, conn);
+        }
         String email = emailBySocket.remove(conn);
         if (email != null) {
             onlineByEmail.remove(email, conn);
@@ -169,6 +204,25 @@ public final class WaylinkCloudServer extends WebSocketServer {
 
         if ("AUTH".equals(cmd) && parts.length >= 2) {
             String email = parts[1].trim().toLowerCase();
+            if (parts.length >= 3 && !parts[2].isBlank()) {
+                String rawJwt = parts[2].trim();
+                JwtUtil.Claims strictClaims = verifyActiveSessionJwt(rawJwt, false);
+                if (strictClaims == null) {
+                    JwtUtil.Claims sessionClaims = verifyActiveSessionJwt(rawJwt, true);
+                    if (sessionClaims == null) {
+                        if (conn.isOpen()) conn.send("SESSION_REVOKED|expired");
+                        return;
+                    } else {
+                        if (conn.isOpen()) conn.send("JWT_REFRESH_REQUIRED");
+                        return;
+                    }
+                }
+                long sid = parseLong(strictClaims.sid(), -1L);
+                if (sid > 0) {
+                    socketBySessionId.put(sid, conn);
+                    sessionIdBySocket.put(conn, sid);
+                }
+            }
             onlineByEmail.put(email, conn);
             emailBySocket.put(conn, email);
             broadcastOnlineList();
@@ -278,6 +332,8 @@ public final class WaylinkCloudServer extends WebSocketServer {
                 case "LOGIN" -> {
                     String email = dec(parts[3]).trim().toLowerCase();
                     String pass = dec(parts[4]);
+                    String deviceId = parts.length > 5 ? dec(parts[5]).trim() : "default-device";
+                    String deviceName = parts.length > 6 ? dec(parts[6]).trim() : "Desktop";
                     try (Connection c = getConn(); PreparedStatement ps = c.prepareStatement("SELECT * FROM users WHERE email = ?")) {
                         ps.setString(1, email);
                         ResultSet rs = ps.executeQuery();
@@ -285,11 +341,22 @@ public final class WaylinkCloudServer extends WebSocketServer {
                             sendErr(conn, reqId, "Username or Password invalid");
                             return;
                         }
+                        long userId = rs.getLong("id");
+                        int ttlDays = rs.getInt("session_ttl_days");
+                        if (ttlDays <= 0) ttlDays = 30;
                         boolean verified = rs.getBoolean("verified");
                         boolean twoFactor = rs.getBoolean("two_factor_enabled");
                         String username = rs.getString("username");
                         String serialized = serializeUser(rs, true);
                         boolean needsCode = !verified || twoFactor;
+                        if (needsCode && verified && twoFactor && parts.length > 7 && !parts[7].isBlank()) {
+                            JwtUtil.Claims existing = verifyActiveSessionJwt(dec(parts[7]).trim(), true);
+                            if (existing != null
+                                && parseLong(existing.sub(), -1L) == userId
+                                && deviceId.equals(existing.deviceId())) {
+                                needsCode = false;
+                            }
+                        }
                         if (needsCode) {
                             String code = SecurityUtil.generateVerificationCode();
                             String codeHash = SecurityUtil.hashToken(code);
@@ -302,8 +369,11 @@ public final class WaylinkCloudServer extends WebSocketServer {
                                 upd.executeUpdate();
                             }
                             EmailService.sendVerificationEmail(email, username, code);
+                            sendOk(conn, reqId, "true|" + serialized);
+                        } else {
+                            String issued = issueOrUpdateSession(conn, c, userId, ttlDays, deviceId, deviceName);
+                            sendOk(conn, reqId, "false|" + serialized + "|" + issued);
                         }
-                        sendOk(conn, reqId, needsCode + "|" + serialized);
                     }
                 }
                 case "REGISTER" -> {
@@ -373,17 +443,26 @@ public final class WaylinkCloudServer extends WebSocketServer {
                 case "VERIFY" -> {
                     String email = dec(parts[3]).trim().toLowerCase();
                     String code = dec(parts[4]).trim();
+                    String deviceId = parts.length > 5 ? dec(parts[5]).trim() : "default-device";
+                    String deviceName = parts.length > 6 ? dec(parts[6]).trim() : "Desktop";
                     String codeHash = SecurityUtil.hashToken(code);
-                    try (Connection c = getConn(); PreparedStatement ps = c.prepareStatement("SELECT verification_code_hash, verification_expires_at FROM users WHERE email = ?")) {
+                    try (Connection c = getConn(); PreparedStatement ps = c.prepareStatement("SELECT * FROM users WHERE email = ?")) {
                         ps.setString(1, email);
                         ResultSet rs = ps.executeQuery();
                         if (!rs.next()) {
                             sendErr(conn, reqId, "Username or Password invalid");
                             return;
                         }
+                        long userId = rs.getLong("id");
+                        int ttlDays = rs.getInt("session_ttl_days");
+                        if (ttlDays <= 0) ttlDays = 30;
                         String expHash = rs.getString("verification_code_hash");
                         Timestamp exp = rs.getTimestamp("verification_expires_at");
-                        if (expHash == null || exp == null || exp.toInstant().isBefore(Instant.now()) || !expHash.equals(codeHash)) {
+                        boolean hashMatch = expHash != null && MessageDigest.isEqual(
+                            expHash.getBytes(StandardCharsets.UTF_8),
+                            codeHash.getBytes(StandardCharsets.UTF_8)
+                        );
+                        if (!hashMatch || exp == null || exp.toInstant().isBefore(Instant.now())) {
                             sendErr(conn, reqId, "Invalid or expired verification code.");
                             return;
                         }
@@ -391,8 +470,276 @@ public final class WaylinkCloudServer extends WebSocketServer {
                             upd.setString(1, email);
                             upd.executeUpdate();
                         }
-                        sendOk(conn, reqId, "VERIFIED");
+                        String issued = issueOrUpdateSession(conn, c, userId, ttlDays, deviceId, deviceName);
+                        try (PreparedStatement ps2 = c.prepareStatement("SELECT * FROM users WHERE id = ?")) {
+                            ps2.setLong(1, userId);
+                            ResultSet rs2 = ps2.executeQuery();
+                            String serialized = rs2.next() ? serializeUser(rs2, true) : "";
+                            sendOk(conn, reqId, "VERIFIED|" + issued + "|" + serialized);
+                        }
                     }
+                }
+                case "RESUME" -> {
+                    String accessJwt = dec(parts[3]).trim();
+                    String refreshToken = parts.length > 4 ? dec(parts[4]).trim() : "";
+                    String deviceId = parts.length > 5 ? dec(parts[5]).trim() : "";
+                    String deviceName = parts.length > 6 ? dec(parts[6]).trim() : "Desktop";
+                    long nowSec = Instant.now().getEpochSecond();
+                    JwtUtil.Claims claims = JwtUtil.verifyAndParse(jwtSecretKey, accessJwt, true, nowSec);
+                    if (claims == null || refreshToken.isEmpty()) {
+                        sendErr(conn, reqId, "SESSION_EXPIRED");
+                        return;
+                    }
+                    long sid = parseLong(claims.sid(), -1L);
+                    long uid = parseLong(claims.sub(), -1L);
+                    if (sid <= 0 || uid <= 0) {
+                        sendErr(conn, reqId, "SESSION_EXPIRED");
+                        return;
+                    }
+                    String incomingHash = SecurityUtil.hashToken(refreshToken);
+                    try (Connection c = getConn();
+                         PreparedStatement ps = c.prepareStatement("SELECT * FROM user_sessions WHERE id = ? AND user_id = ?")) {
+                        ps.setLong(1, sid);
+                        ps.setLong(2, uid);
+                        ResultSet srs = ps.executeQuery();
+                        if (!srs.next()) {
+                            sendErr(conn, reqId, "SESSION_EXPIRED");
+                            return;
+                        }
+                        boolean revoked = srs.getBoolean("revoked");
+                        Timestamp expiresAt = srs.getTimestamp("expires_at");
+                        String storedDevice = srs.getString("device_id");
+                        String storedHash = srs.getString("refresh_token_hash");
+                        boolean expired = expiresAt == null || !expiresAt.toInstant().isAfter(Instant.now());
+                        boolean tokenValid = storedHash != null && MessageDigest.isEqual(
+                            storedHash.getBytes(StandardCharsets.UTF_8),
+                            incomingHash.getBytes(StandardCharsets.UTF_8)
+                        );
+                        boolean deviceValid = deviceId.isEmpty() || deviceId.equals(storedDevice);
+                        if (revoked || expired || !tokenValid || !deviceValid) {
+                            if (expired && !revoked) {
+                                try (PreparedStatement rev = c.prepareStatement("UPDATE user_sessions SET revoked = TRUE WHERE id = ?")) {
+                                    rev.setLong(1, sid);
+                                    rev.executeUpdate();
+                                }
+                            }
+                            sendErr(conn, reqId, "SESSION_EXPIRED");
+                            return;
+                        }
+                        String newRefresh = SecurityUtil.generateToken();
+                        String newRefreshHash = SecurityUtil.hashToken(newRefresh);
+                        String ip = extractIp(conn);
+                        try (PreparedStatement upd = c.prepareStatement(
+                            "UPDATE user_sessions SET refresh_token_hash = ?, ip_address = ?, device_name = ?, last_active_at = CURRENT_TIMESTAMP WHERE id = ?")) {
+                            upd.setString(1, newRefreshHash);
+                            upd.setString(2, ip);
+                            upd.setString(3, deviceName.isEmpty() ? srs.getString("device_name") : deviceName);
+                            upd.setLong(4, sid);
+                            upd.executeUpdate();
+                        }
+                        String newJwt = JwtUtil.createAccessToken(jwtSecretKey, String.valueOf(uid), String.valueOf(sid), storedDevice, nowSec);
+                        socketBySessionId.put(sid, conn);
+                        sessionIdBySocket.put(conn, sid);
+                        try (PreparedStatement ups = c.prepareStatement("SELECT * FROM users WHERE id = ?")) {
+                            ups.setLong(1, uid);
+                            ResultSet urs = ups.executeQuery();
+                            if (!urs.next()) {
+                                sendErr(conn, reqId, "SESSION_EXPIRED");
+                                return;
+                            }
+                            int ttlDays = urs.getInt("session_ttl_days");
+                            if (ttlDays <= 0) ttlDays = 30;
+                            String serialized = serializeUser(urs, true);
+                            sendOk(conn, reqId, enc(newJwt) + "|" + enc(newRefresh) + "|" + sid + "|" + expiresAt.getTime() + "|" + ttlDays + "|" + serialized);
+                        }
+                    }
+                }
+                case "REFRESH_JWT" -> {
+                    String accessJwt = dec(parts[3]).trim();
+                    String refreshToken = dec(parts[4]).trim();
+                    String deviceId = parts.length > 5 ? dec(parts[5]).trim() : "";
+                    long nowSec = Instant.now().getEpochSecond();
+                    JwtUtil.Claims claims = JwtUtil.verifyAndParse(jwtSecretKey, accessJwt, true, nowSec);
+                    if (claims == null || refreshToken.isEmpty()) {
+                        sendErr(conn, reqId, "SESSION_EXPIRED");
+                        return;
+                    }
+                    long sid = parseLong(claims.sid(), -1L);
+                    long uid = parseLong(claims.sub(), -1L);
+                    String incomingHash = SecurityUtil.hashToken(refreshToken);
+                    try (Connection c = getConn();
+                         PreparedStatement ps = c.prepareStatement("SELECT * FROM user_sessions WHERE id = ? AND user_id = ?")) {
+                        ps.setLong(1, sid);
+                        ps.setLong(2, uid);
+                        ResultSet srs = ps.executeQuery();
+                        if (!srs.next()) {
+                            sendErr(conn, reqId, "SESSION_EXPIRED");
+                            return;
+                        }
+                        boolean revoked = srs.getBoolean("revoked");
+                        Timestamp expiresAt = srs.getTimestamp("expires_at");
+                        String storedDevice = srs.getString("device_id");
+                        String storedHash = srs.getString("refresh_token_hash");
+                        boolean expired = expiresAt == null || !expiresAt.toInstant().isAfter(Instant.now());
+                        boolean tokenValid = storedHash != null && MessageDigest.isEqual(
+                            storedHash.getBytes(StandardCharsets.UTF_8),
+                            incomingHash.getBytes(StandardCharsets.UTF_8)
+                        );
+                        if (revoked || expired || !tokenValid || (!deviceId.isEmpty() && !deviceId.equals(storedDevice))) {
+                            if (expired && !revoked) {
+                                try (PreparedStatement rev = c.prepareStatement("UPDATE user_sessions SET revoked = TRUE WHERE id = ?")) {
+                                    rev.setLong(1, sid);
+                                    rev.executeUpdate();
+                                }
+                            }
+                            sendErr(conn, reqId, "SESSION_EXPIRED");
+                            return;
+                        }
+                        String newRefresh = SecurityUtil.generateToken();
+                        String newRefreshHash = SecurityUtil.hashToken(newRefresh);
+                        try (PreparedStatement upd = c.prepareStatement(
+                            "UPDATE user_sessions SET refresh_token_hash = ?, ip_address = ?, last_active_at = CURRENT_TIMESTAMP WHERE id = ?")) {
+                            upd.setString(1, newRefreshHash);
+                            upd.setString(2, extractIp(conn));
+                            upd.setLong(3, sid);
+                            upd.executeUpdate();
+                        }
+                        String newJwt = JwtUtil.createAccessToken(jwtSecretKey, String.valueOf(uid), String.valueOf(sid), storedDevice, nowSec);
+                        socketBySessionId.put(sid, conn);
+                        sessionIdBySocket.put(conn, sid);
+                        sendOk(conn, reqId, enc(newJwt) + "|" + enc(newRefresh) + "|" + expiresAt.getTime());
+                    }
+                }
+                case "LIST_SESSIONS" -> {
+                    JwtUtil.Claims claims = verifyActiveSessionJwt(dec(parts[3]).trim(), false);
+                    if (claims == null) {
+                        sendErr(conn, reqId, "SESSION_EXPIRED");
+                        return;
+                    }
+                    long callerUid = parseLong(claims.sub(), -1L);
+                    long callerSid = parseLong(claims.sid(), -1L);
+                    int ttlDays = 30;
+                    StringBuilder sb = new StringBuilder();
+                    try (Connection c = getConn()) {
+                        try (PreparedStatement ups = c.prepareStatement("SELECT session_ttl_days FROM users WHERE id = ?")) {
+                            ups.setLong(1, callerUid);
+                            ResultSet urs = ups.executeQuery();
+                            if (urs.next() && urs.getInt(1) > 0) ttlDays = urs.getInt(1);
+                        }
+                        try (PreparedStatement ps = c.prepareStatement("""
+                            SELECT id, device_id, device_name, ip_address, created_at, last_active_at, expires_at
+                            FROM user_sessions
+                            WHERE user_id = ? AND revoked = FALSE AND expires_at > CURRENT_TIMESTAMP
+                            ORDER BY last_active_at DESC NULLS LAST, id DESC
+                        """)) {
+                            ps.setLong(1, callerUid);
+                            ResultSet rs = ps.executeQuery();
+                            while (rs.next()) {
+                                long sid = rs.getLong("id");
+                                if (sb.length() > 0) sb.append(";");
+                                Timestamp ca = rs.getTimestamp("created_at");
+                                Timestamp la = rs.getTimestamp("last_active_at");
+                                Timestamp ea = rs.getTimestamp("expires_at");
+                                sb.append(sid).append(",")
+                                  .append(enc(rs.getString("device_id"))).append(",")
+                                  .append(enc(rs.getString("device_name"))).append(",")
+                                  .append(enc(rs.getString("ip_address"))).append(",")
+                                  .append(ca != null ? ca.getTime() : 0L).append(",")
+                                  .append(la != null ? la.getTime() : 0L).append(",")
+                                  .append(ea != null ? ea.getTime() : 0L).append(",")
+                                  .append(sid == callerSid);
+                            }
+                        }
+                    }
+                    sendOk(conn, reqId, ttlDays + "|" + sb);
+                }
+                case "REVOKE_SESSION" -> {
+                    JwtUtil.Claims claims = verifyActiveSessionJwt(dec(parts[3]).trim(), false);
+                    if (claims == null) {
+                        sendErr(conn, reqId, "SESSION_EXPIRED");
+                        return;
+                    }
+                    long callerUid = parseLong(claims.sub(), -1L);
+                    long targetSid = parseLong(dec(parts[4]).trim(), -1L);
+                    try (Connection c = getConn();
+                         PreparedStatement ps = c.prepareStatement("UPDATE user_sessions SET revoked = TRUE WHERE id = ? AND user_id = ?")) {
+                        ps.setLong(1, targetSid);
+                        ps.setLong(2, callerUid);
+                        ps.executeUpdate();
+                    }
+                    notifyRevokedSocket(targetSid);
+                    sendOk(conn, reqId, "OK");
+                }
+                case "REVOKE_OTHER_SESSIONS" -> {
+                    JwtUtil.Claims claims = verifyActiveSessionJwt(dec(parts[3]).trim(), false);
+                    if (claims == null) {
+                        sendErr(conn, reqId, "SESSION_EXPIRED");
+                        return;
+                    }
+                    long callerUid = parseLong(claims.sub(), -1L);
+                    long callerSid = parseLong(claims.sid(), -1L);
+                    List<Long> revokedIds = new ArrayList<>();
+                    try (Connection c = getConn();
+                         PreparedStatement ps = c.prepareStatement(
+                             "UPDATE user_sessions SET revoked = TRUE WHERE user_id = ? AND id <> ? AND revoked = FALSE RETURNING id")) {
+                        ps.setLong(1, callerUid);
+                        ps.setLong(2, callerSid);
+                        ResultSet rs = ps.executeQuery();
+                        while (rs.next()) revokedIds.add(rs.getLong(1));
+                    }
+                    for (Long rid : revokedIds) notifyRevokedSocket(rid);
+                    sendOk(conn, reqId, String.valueOf(revokedIds.size()));
+                }
+                case "SET_SESSION_TTL" -> {
+                    JwtUtil.Claims claims = verifyActiveSessionJwt(dec(parts[3]).trim(), false);
+                    if (claims == null) {
+                        sendErr(conn, reqId, "SESSION_EXPIRED");
+                        return;
+                    }
+                    long callerUid = parseLong(claims.sub(), -1L);
+                    long callerSid = parseLong(claims.sid(), -1L);
+                    int days = (int) Math.max(1, Math.min(365, parseLong(dec(parts[4]).trim(), 30)));
+                    Timestamp newExp = Timestamp.from(Instant.now().plusSeconds(days * 86400L));
+                    try (Connection c = getConn()) {
+                        try (PreparedStatement u1 = c.prepareStatement("UPDATE users SET session_ttl_days = ? WHERE id = ?")) {
+                            u1.setInt(1, days);
+                            u1.setLong(2, callerUid);
+                            u1.executeUpdate();
+                        }
+                        try (PreparedStatement u2 = c.prepareStatement("UPDATE user_sessions SET expires_at = ?, last_active_at = CURRENT_TIMESTAMP WHERE id = ? AND user_id = ?")) {
+                            u2.setTimestamp(1, newExp);
+                            u2.setLong(2, callerSid);
+                            u2.setLong(3, callerUid);
+                            u2.executeUpdate();
+                        }
+                    }
+                    sendOk(conn, reqId, newExp.getTime() + "|" + days);
+                }
+                case "LOGOUT" -> {
+                    String arg = dec(parts[3]).trim();
+                    JwtUtil.Claims claims = JwtUtil.verifyAndParse(jwtSecretKey, arg, true, Instant.now().getEpochSecond());
+                    if (claims != null) {
+                        long sid = parseLong(claims.sid(), -1L);
+                        long uid = parseLong(claims.sub(), -1L);
+                        try (Connection c = getConn();
+                             PreparedStatement ps = c.prepareStatement("UPDATE user_sessions SET revoked = TRUE WHERE id = ? AND user_id = ?")) {
+                            ps.setLong(1, sid);
+                            ps.setLong(2, uid);
+                            ps.executeUpdate();
+                        }
+                        socketBySessionId.remove(sid);
+                    } else {
+                        Long sid = sessionIdBySocket.remove(conn);
+                        if (sid != null) {
+                            try (Connection c = getConn();
+                                 PreparedStatement ps = c.prepareStatement("UPDATE user_sessions SET revoked = TRUE WHERE id = ?")) {
+                                ps.setLong(1, sid);
+                                ps.executeUpdate();
+                            }
+                            socketBySessionId.remove(sid);
+                        }
+                    }
+                    sendOk(conn, reqId, "OK");
                 }
                 case "RESEND" -> {
                     String email = dec(parts[3]).trim().toLowerCase();
@@ -640,6 +987,133 @@ public final class WaylinkCloudServer extends WebSocketServer {
             }
         } catch (Exception e) {
             sendErr(conn, reqId, e.getMessage() == null ? "Server error" : e.getMessage());
+        }
+    }
+
+    private void initJwtSecret() {
+        String envSecret = System.getenv("WAYLINK_JWT_SECRET");
+        if (envSecret != null && envSecret.trim().length() >= 32) {
+            jwtSecretKey = envSecret.trim().getBytes(StandardCharsets.UTF_8);
+            return;
+        }
+        try (Connection c = getConn()) {
+            try (PreparedStatement ps = c.prepareStatement("SELECT secret_b64 FROM server_secrets WHERE key_name = 'jwt_hs256'")) {
+                ResultSet rs = ps.executeQuery();
+                if (rs.next()) {
+                    jwtSecretKey = Base64.getDecoder().decode(rs.getString(1));
+                    return;
+                }
+            }
+            byte[] generated = new byte[32];
+            new SecureRandom().nextBytes(generated);
+            String b64 = Base64.getEncoder().encodeToString(generated);
+            try (PreparedStatement ins = c.prepareStatement(
+                "INSERT INTO server_secrets (key_name, secret_b64) VALUES ('jwt_hs256', ?) ON CONFLICT (key_name) DO NOTHING")) {
+                ins.setString(1, b64);
+                ins.executeUpdate();
+            }
+            try (PreparedStatement ps = c.prepareStatement("SELECT secret_b64 FROM server_secrets WHERE key_name = 'jwt_hs256'")) {
+                ResultSet rs = ps.executeQuery();
+                if (rs.next()) {
+                    jwtSecretKey = Base64.getDecoder().decode(rs.getString(1));
+                    return;
+                }
+            }
+            jwtSecretKey = generated;
+        } catch (Exception e) {
+            byte[] fallback = new byte[32];
+            new SecureRandom().nextBytes(fallback);
+            jwtSecretKey = fallback;
+        }
+    }
+
+    private String extractIp(WebSocket conn) {
+        try {
+            if (conn != null && conn.getRemoteSocketAddress() != null && conn.getRemoteSocketAddress().getAddress() != null) {
+                return conn.getRemoteSocketAddress().getAddress().getHostAddress();
+            }
+        } catch (Exception ignored) {}
+        return "0.0.0.0";
+    }
+
+    private String issueOrUpdateSession(WebSocket conn, Connection c, long userId, int ttlDays, String rawDeviceId, String rawDeviceName) throws SQLException {
+        String deviceId = (rawDeviceId == null || rawDeviceId.isBlank()) ? "DEVICE-" + UUID.randomUUID() : rawDeviceId;
+        String deviceName = (rawDeviceName == null || rawDeviceName.isBlank()) ? "Desktop Client" : rawDeviceName;
+        String refreshToken = SecurityUtil.generateToken();
+        String refreshHash = SecurityUtil.hashToken(refreshToken);
+        String ip = extractIp(conn);
+        int days = Math.max(1, Math.min(365, ttlDays));
+        Timestamp expiresAt = Timestamp.from(Instant.now().plusSeconds(days * 86400L));
+
+        long sessionId;
+        try (PreparedStatement ps = c.prepareStatement("""
+            INSERT INTO user_sessions (user_id, device_id, refresh_token_hash, ip_address, device_name, created_at, last_active_at, expires_at, revoked)
+            VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, ?, FALSE)
+            ON CONFLICT (user_id, device_id) DO UPDATE SET
+                refresh_token_hash = EXCLUDED.refresh_token_hash,
+                ip_address = EXCLUDED.ip_address,
+                device_name = EXCLUDED.device_name,
+                last_active_at = CURRENT_TIMESTAMP,
+                expires_at = EXCLUDED.expires_at,
+                revoked = FALSE
+            RETURNING id
+        """)) {
+            ps.setLong(1, userId);
+            ps.setString(2, deviceId);
+            ps.setString(3, refreshHash);
+            ps.setString(4, ip);
+            ps.setString(5, deviceName);
+            ps.setTimestamp(6, expiresAt);
+            ResultSet rs = ps.executeQuery();
+            rs.next();
+            sessionId = rs.getLong(1);
+        }
+
+        long nowSec = Instant.now().getEpochSecond();
+        String accessJwt = JwtUtil.createAccessToken(jwtSecretKey, String.valueOf(userId), String.valueOf(sessionId), deviceId, nowSec);
+        socketBySessionId.put(sessionId, conn);
+        sessionIdBySocket.put(conn, sessionId);
+        return enc(accessJwt) + "|" + enc(refreshToken) + "|" + sessionId + "|" + expiresAt.getTime() + "|" + days;
+    }
+
+    private JwtUtil.Claims verifyActiveSessionJwt(String jwt, boolean allowExpired) {
+        long nowSec = Instant.now().getEpochSecond();
+        JwtUtil.Claims claims = JwtUtil.verifyAndParse(jwtSecretKey, jwt, allowExpired, nowSec);
+        if (claims == null) return null;
+        long sid = parseLong(claims.sid(), -1L);
+        long uid = parseLong(claims.sub(), -1L);
+        if (sid <= 0 || uid <= 0) return null;
+        try (Connection c = getConn();
+             PreparedStatement ps = c.prepareStatement(
+                 "SELECT revoked, expires_at FROM user_sessions WHERE id = ? AND user_id = ?")) {
+            ps.setLong(1, sid);
+            ps.setLong(2, uid);
+            ResultSet rs = ps.executeQuery();
+            if (!rs.next()) return null;
+            boolean revoked = rs.getBoolean("revoked");
+            Timestamp exp = rs.getTimestamp("expires_at");
+            if (revoked || exp == null || !exp.toInstant().isAfter(Instant.now())) {
+                if (!revoked && exp != null && !exp.toInstant().isAfter(Instant.now())) {
+                    try (PreparedStatement rev = c.prepareStatement("UPDATE user_sessions SET revoked = TRUE WHERE id = ?")) {
+                        rev.setLong(1, sid);
+                        rev.executeUpdate();
+                    }
+                }
+                return null;
+            }
+            return claims;
+        } catch (SQLException e) {
+            return null;
+        }
+    }
+
+    private void notifyRevokedSocket(long sid) {
+        WebSocket ws = socketBySessionId.remove(sid);
+        if (ws != null) {
+            sessionIdBySocket.remove(ws, sid);
+            if (ws.isOpen()) {
+                ws.send("SESSION_REVOKED|" + sid);
+            }
         }
     }
 

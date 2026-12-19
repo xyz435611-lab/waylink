@@ -1,5 +1,6 @@
 package chatapp;
 
+import javafx.application.Platform;
 import javafx.geometry.Insets;
 import javafx.geometry.Pos;
 import javafx.scene.Node;
@@ -7,15 +8,24 @@ import javafx.scene.control.*;
 import javafx.scene.layout.*;
 import javafx.scene.paint.Color;
 
+import java.time.Instant;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.function.Consumer;
 
 public final class SettingsView extends BorderPane {
+
+    private static final DateTimeFormatter SESSION_TIME_FMT =
+        DateTimeFormatter.ofPattern("MMM d, yyyy h:mm a").withZone(ZoneId.systemDefault());
 
     private final Models.UserProfile currentUser;
     private final Consumer<Boolean> onToggleDarkMode;
     private final Consumer<Boolean> onToggle24Hour;
     private final Consumer<String> onUnblockUser;
     private final Runnable onOpenProfile;
+    private final Runnable onSessionInvalidated;
     private boolean darkMode;
     private boolean use24Hour;
 
@@ -24,7 +34,8 @@ public final class SettingsView extends BorderPane {
 
     public SettingsView(Models.UserProfile currentUser, boolean initialDarkMode, boolean initial24Hour,
                         Consumer<Boolean> onToggleDarkMode, Consumer<Boolean> onToggle24Hour,
-                        Consumer<String> onUnblockUser, Runnable onOpenProfile) {
+                        Consumer<String> onUnblockUser, Runnable onOpenProfile,
+                        Runnable onSessionInvalidated) {
         this.currentUser = currentUser;
         this.darkMode = initialDarkMode;
         this.use24Hour = initial24Hour;
@@ -32,6 +43,7 @@ public final class SettingsView extends BorderPane {
         this.onToggle24Hour = onToggle24Hour;
         this.onUnblockUser = onUnblockUser;
         this.onOpenProfile = onOpenProfile;
+        this.onSessionInvalidated = onSessionInvalidated;
 
         setLeft(buildSidebar());
         setCenter(rightPane);
@@ -96,8 +108,8 @@ public final class SettingsView extends BorderPane {
                 () -> showSimpleDetail("Saved Messages", "Forward messages or store personal notes and files here."))),
             new SettingItem("recent calls voice video", settingRow(Icons.settingsBadgeIcon(Icons.CALL, Color.web("#27E85A")), "Recent Calls", null,
                 () -> showSimpleDetail("Recent Calls", "Your recent voice and video calls appear here."))),
-            new SettingItem("stickers packs", settingRow(Icons.settingsBadgeIcon(Icons.STICKER, Color.web("#6415D5")), "Stickers", "15",
-                () -> showSimpleDetail("Stickers", "15 sticker packs installed and synced across devices.")))
+            new SettingItem("stickers packs", settingRow(Icons.settingsBadgeIcon(Icons.STICKER, Color.web("#6415D5")), "Stickers", null,
+                () -> showSimpleDetail("Stickers", "Sticker packs sync across your Waylink devices.")))
         );
 
         // Preferences Group
@@ -106,6 +118,8 @@ public final class SettingsView extends BorderPane {
                 this::showNotificationsDetail)),
             new SettingItem("privacy security 2-step verification phone online", settingRow(Icons.settingsBadgeIcon(Icons.LOCK, Color.web("#6415D5")), "Privacy and Security", null,
                 this::showPrivacyDetail)),
+            new SettingItem("devices sessions active login terminate revoke ttl expiration auto-expire jwt", settingRow(Icons.settingsBadgeIcon(Icons.DEVICES, Color.web("#27E85A")), "Devices", null,
+                this::showDevicesDetail)),
             new SettingItem("blocked users unblock block", settingRow(Icons.settingsBadgeIcon(Icons.BLOCK, Color.web("#FF453A")), "Blocked Users", null,
                 this::showBlockedUsersDetail)),
             new SettingItem("data storage media cache", settingRow(Icons.settingsBadgeIcon(Icons.STORAGE, Color.web("#27E85A")), "Data and Storage", null,
@@ -186,7 +200,7 @@ public final class SettingsView extends BorderPane {
         HBox row = new HBox(14, icon, lbl, spacer);
         if (badgeText != null) {
             Label badge = new Label(badgeText);
-            badge.setStyle("-fx-background-color: #6415D5; -fx-text-fill: #FFFFFF; -fx-font-size: 11px; -fx-font-weight: bold; -fx-background-radius: 10; -fx-padding: 1 7 1 7;");
+            badge.getStyleClass().add("unread-badge");
             row.getChildren().add(badge);
         }
         row.getChildren().add(Icons.svg(Icons.CHEVRON_RIGHT, 16, Color.web("#8E92A4")));
@@ -282,6 +296,304 @@ public final class SettingsView extends BorderPane {
         setRightCard(card);
     }
 
+    private void showDevicesDetail() {
+        VBox card = new VBox(16);
+        card.setPadding(new Insets(24));
+        card.setMaxWidth(540);
+
+        Label title = new Label("Devices & Active Sessions");
+        title.getStyleClass().add("header-title");
+        title.setStyle("-fx-font-size: 20px;");
+
+        Label desc = new Label("Manage devices signed into your Waylink account, terminate unfamiliar sessions, and configure automatic session TTL expiration.");
+        desc.getStyleClass().add("row-subtitle");
+        desc.setWrapText(true);
+
+        // Configurable Session TTL Card
+        Label ttlHdr = new Label("AUTO-TERMINATE INACTIVE / ACTIVE SESSIONS (TTL)");
+        ttlHdr.getStyleClass().add("section-header");
+
+        Label ttlLbl = new Label("Session Expiration Period");
+        ttlLbl.getStyleClass().add("row-title");
+        ttlLbl.setStyle("-fx-font-weight: normal;");
+
+        ComboBox<String> ttlBox = new ComboBox<>();
+        ttlBox.getItems().addAll("1 Day", "7 Days", "14 Days", "30 Days (Default)", "90 Days");
+        SessionStore.SavedSession localSess = SessionStore.getSavedAccount(currentUser.email);
+        int initialTtl = localSess != null ? localSess.ttlDays() : 30;
+        ttlBox.getSelectionModel().select(ttlOptionForDays(initialTtl));
+
+        Region ttlSpacer = new Region();
+        HBox.setHgrow(ttlSpacer, Priority.ALWAYS);
+
+        HBox ttlRow = new HBox(12, ttlLbl, ttlSpacer, ttlBox);
+        ttlRow.setAlignment(Pos.CENTER_LEFT);
+
+        Label ttlNote = new Label("Access JWTs rotate automatically every 15 minutes using encrypted SHA-256 hashed refresh tokens until the session TTL expires.");
+        ttlNote.getStyleClass().add("row-subtitle");
+        ttlNote.setStyle("-fx-font-size: 11.5px;");
+        ttlNote.setWrapText(true);
+
+        Label statusMsg = new Label();
+        statusMsg.setWrapText(true);
+        statusMsg.setVisible(false);
+        statusMsg.setManaged(false);
+
+        VBox ttlGroup = new VBox(10, ttlRow, ttlNote, statusMsg);
+        ttlGroup.getStyleClass().add("card-group");
+        ttlGroup.setPadding(new Insets(14, 16, 14, 16));
+
+        // This Device & Other Active Sessions Containers
+        Label thisDeviceHdr = new Label("THIS DEVICE");
+        thisDeviceHdr.getStyleClass().add("section-header");
+
+        VBox thisDeviceGroup = new VBox(10);
+        thisDeviceGroup.getStyleClass().add("card-group");
+        thisDeviceGroup.setPadding(new Insets(14, 16, 14, 16));
+
+        Label loadingLbl = new Label("Loading active sessions...");
+        loadingLbl.getStyleClass().add("row-subtitle");
+        thisDeviceGroup.getChildren().add(loadingLbl);
+
+        Label otherHdr = new Label("ACTIVE SESSIONS");
+        otherHdr.getStyleClass().add("section-header");
+
+        VBox otherSessionsGroup = new VBox(10);
+        otherSessionsGroup.getStyleClass().add("card-group");
+        otherSessionsGroup.setPadding(new Insets(14, 16, 14, 16));
+
+        final boolean[] suppressTtlEvent = {false};
+
+        Runnable reloadSessions = () -> new Thread(() -> {
+            try {
+                CloudSession.SessionsListResult result = CloudSession.listSessions(currentUser.email);
+                Platform.runLater(() -> {
+                    suppressTtlEvent[0] = true;
+                    try {
+                        ttlBox.getSelectionModel().select(ttlOptionForDays(result.ttlDays()));
+                    } finally {
+                        suppressTtlEvent[0] = false;
+                    }
+                    renderDeviceSessions(result.sessions(), thisDeviceGroup, otherSessionsGroup, statusMsg);
+                });
+            } catch (IllegalStateException ex) {
+                if ("SESSION_EXPIRED".equals(ex.getMessage()) && onSessionInvalidated != null) {
+                    Platform.runLater(onSessionInvalidated);
+                }
+            } catch (Exception ex) {
+                Platform.runLater(() -> {
+                    thisDeviceGroup.getChildren().clear();
+                    if (localSess != null) {
+                        thisDeviceGroup.getChildren().add(buildDeviceRow(
+                            new Models.DeviceSession(
+                                parseLongOrZero(localSess.sid()),
+                                localSess.deviceId(),
+                                SessionStore.getDeviceName(),
+                                localSess.lastIp(),
+                                localSess.lastLoginMs(),
+                                System.currentTimeMillis(),
+                                localSess.sessionExpiresAtMs(),
+                                true
+                            ),
+                            true,
+                            null
+                        ));
+                    } else {
+                        Label err = new Label("Unable to load sessions right now.");
+                        err.getStyleClass().add("row-subtitle");
+                        thisDeviceGroup.getChildren().add(err);
+                    }
+                    otherSessionsGroup.getChildren().clear();
+                    Label offlineNote = new Label("Connect to Waylink Cloud to view or terminate remote devices.");
+                    offlineNote.getStyleClass().add("row-subtitle");
+                    offlineNote.setWrapText(true);
+                    otherSessionsGroup.getChildren().add(offlineNote);
+                });
+            }
+        }).start();
+
+        ttlBox.valueProperty().addListener((obs, oldVal, newVal) -> {
+            if (suppressTtlEvent[0] || newVal == null) return;
+            int days = parseDaysFromOption(newVal);
+            ttlBox.setDisable(true);
+            new Thread(() -> {
+                try {
+                    CloudSession.setSessionTtl(currentUser.email, days);
+                    Platform.runLater(() -> {
+                        ttlBox.setDisable(false);
+                        statusMsg.setText("Session TTL updated to " + days + (days == 1 ? " day." : " days."));
+                        statusMsg.setStyle("-fx-font-size: 12px; -fx-text-fill: " + (darkMode ? "#27E85A;" : "#16A34A;"));
+                        statusMsg.setVisible(true);
+                        statusMsg.setManaged(true);
+                        reloadSessions.run();
+                    });
+                } catch (IllegalStateException ex) {
+                    if ("SESSION_EXPIRED".equals(ex.getMessage()) && onSessionInvalidated != null) {
+                        Platform.runLater(onSessionInvalidated);
+                    }
+                } catch (Exception ex) {
+                    Platform.runLater(() -> {
+                        ttlBox.setDisable(false);
+                        statusMsg.setText("Failed to update TTL. Please check your connection.");
+                        statusMsg.setStyle("-fx-font-size: 12px; -fx-text-fill: #FF453A;");
+                        statusMsg.setVisible(true);
+                        statusMsg.setManaged(true);
+                    });
+                }
+            }).start();
+        });
+
+        card.getChildren().addAll(
+            title, desc,
+            ttlHdr, ttlGroup,
+            thisDeviceHdr, thisDeviceGroup,
+            otherHdr, otherSessionsGroup
+        );
+        setRightCard(card);
+        reloadSessions.run();
+    }
+
+    private void renderDeviceSessions(List<Models.DeviceSession> sessions,
+                                      VBox thisDeviceGroup,
+                                      VBox otherSessionsGroup,
+                                      Label statusMsg) {
+        thisDeviceGroup.getChildren().clear();
+        otherSessionsGroup.getChildren().clear();
+
+        Models.DeviceSession current = null;
+        List<Models.DeviceSession> others = new ArrayList<>();
+        for (Models.DeviceSession s : sessions) {
+            if (s.currentDevice() && current == null) {
+                current = s;
+            } else {
+                others.add(s);
+            }
+        }
+
+        if (current != null) {
+            thisDeviceGroup.getChildren().add(buildDeviceRow(current, true, null));
+        } else {
+            Label none = new Label("Current device session active.");
+            none.getStyleClass().add("row-subtitle");
+            thisDeviceGroup.getChildren().add(none);
+        }
+
+        if (others.isEmpty()) {
+            Label empty = new Label("No other active devices are signed in to this account.");
+            empty.getStyleClass().add("row-subtitle");
+            empty.setWrapText(true);
+            otherSessionsGroup.getChildren().add(empty);
+        } else {
+            Button terminateAllBtn = new Button("Terminate All Other Sessions (" + others.size() + ")");
+            terminateAllBtn.getStyleClass().add("danger-btn");
+            terminateAllBtn.setMaxWidth(Double.MAX_VALUE);
+            terminateAllBtn.setOnAction(e -> {
+                terminateAllBtn.setDisable(true);
+                new Thread(() -> {
+                    try {
+                        int count = CloudSession.revokeOtherSessions(currentUser.email);
+                        Platform.runLater(() -> {
+                            statusMsg.setText("Terminated " + count + " other active session" + (count == 1 ? "." : "s."));
+                            statusMsg.setStyle("-fx-font-size: 12px; -fx-text-fill: " + (darkMode ? "#27E85A;" : "#16A34A;"));
+                            statusMsg.setVisible(true);
+                            statusMsg.setManaged(true);
+                            showDevicesDetail();
+                        });
+                    } catch (IllegalStateException ex) {
+                        if ("SESSION_EXPIRED".equals(ex.getMessage()) && onSessionInvalidated != null) {
+                            Platform.runLater(onSessionInvalidated);
+                        }
+                    } catch (Exception ex) {
+                        Platform.runLater(() -> terminateAllBtn.setDisable(false));
+                    }
+                }).start();
+            });
+            otherSessionsGroup.getChildren().add(terminateAllBtn);
+
+            for (Models.DeviceSession other : others) {
+                otherSessionsGroup.getChildren().add(new Separator());
+                Button termBtn = new Button("Terminate");
+                termBtn.getStyleClass().add("danger-btn");
+                termBtn.setOnAction(e -> {
+                    termBtn.setDisable(true);
+                    new Thread(() -> {
+                        try {
+                            CloudSession.revokeSession(currentUser.email, other.sessionId());
+                            Platform.runLater(this::showDevicesDetail);
+                        } catch (IllegalStateException ex) {
+                            if ("SESSION_EXPIRED".equals(ex.getMessage()) && onSessionInvalidated != null) {
+                                Platform.runLater(onSessionInvalidated);
+                            }
+                        } catch (Exception ex) {
+                            Platform.runLater(() -> termBtn.setDisable(false));
+                        }
+                    }).start();
+                });
+                otherSessionsGroup.getChildren().add(buildDeviceRow(other, false, termBtn));
+            }
+        }
+    }
+
+    private HBox buildDeviceRow(Models.DeviceSession s, boolean isCurrent, Button actionBtn) {
+        Node badge = Icons.settingsBadgeIcon(Icons.DEVICES, isCurrent ? Color.web("#27E85A") : Color.web("#6415D5"));
+
+        String devTitle = (s.deviceName() == null || s.deviceName().isBlank()) ? "Waylink Desktop" : s.deviceName();
+        Label nameLbl = new Label(devTitle);
+        nameLbl.getStyleClass().add("row-title");
+
+        String ipPart = (s.ipAddress() == null || s.ipAddress().isBlank()) ? "Unknown IP" : s.ipAddress();
+        String activePart = isCurrent ? "Online now" : ("Last active " + formatEpoch(s.lastActiveEpochMs()));
+        Label metaLbl = new Label("IP " + ipPart + " \u2022 " + activePart);
+        metaLbl.getStyleClass().add("row-subtitle");
+        metaLbl.setStyle(isCurrent
+            ? ("-fx-font-size: 12px; -fx-text-fill: " + (darkMode ? "#27E85A;" : "#16A34A;"))
+            : "-fx-font-size: 12px;");
+
+        Label expLbl = new Label("SID #" + s.sessionId() + " \u2022 Expires " + formatEpoch(s.expiresAtEpochMs()));
+        expLbl.getStyleClass().add("row-subtitle");
+        expLbl.setStyle("-fx-font-size: 11px;");
+
+        VBox infoCol = new VBox(2, nameLbl, metaLbl, expLbl);
+        Region spacer = new Region();
+        HBox.setHgrow(spacer, Priority.ALWAYS);
+
+        HBox row = new HBox(12, badge, infoCol, spacer);
+        if (actionBtn != null) {
+            row.getChildren().add(actionBtn);
+        }
+        row.setAlignment(Pos.CENTER_LEFT);
+        return row;
+    }
+
+    private static String ttlOptionForDays(int days) {
+        return switch (days) {
+            case 1 -> "1 Day";
+            case 7 -> "7 Days";
+            case 14 -> "14 Days";
+            case 90 -> "90 Days";
+            default -> "30 Days (Default)";
+        };
+    }
+
+    private static int parseDaysFromOption(String option) {
+        if (option == null) return 30;
+        if (option.startsWith("1 ")) return 1;
+        if (option.startsWith("7 ")) return 7;
+        if (option.startsWith("14 ")) return 14;
+        if (option.startsWith("90 ")) return 90;
+        return 30;
+    }
+
+    private static String formatEpoch(long epochMs) {
+        if (epochMs <= 0) return "Unknown";
+        return SESSION_TIME_FMT.format(Instant.ofEpochMilli(epochMs));
+    }
+
+    private static long parseLongOrZero(String s) {
+        if (s == null || s.isBlank()) return 0L;
+        try { return Long.parseLong(s.trim()); } catch (NumberFormatException e) { return 0L; }
+    }
+
     private void showBlockedUsersDetail() {
         VBox card = new VBox(14);
         card.setPadding(new Insets(24));
@@ -302,13 +614,12 @@ public final class SettingsView extends BorderPane {
             listBox.getChildren().add(empty);
         } else {
             for (Models.Contact b : blocked) {
-                Label name = new Label(b.getFullName() + " (" + b.username + ")");
-                name.getStyleClass().add("row-title");
+                HBox person = Icons.personRow(b, 34, null);
                 Region sp = new Region();
                 HBox.setHgrow(sp, Priority.ALWAYS);
                 Button unblockBtn = new Button("Unblock");
                 unblockBtn.getStyleClass().add("secondary-btn");
-                HBox row = new HBox(10, Icons.avatar(b.getInitials(), b.avatarColor, b.avatarPath, 34, false), name, sp, unblockBtn);
+                HBox row = new HBox(10, person, sp, unblockBtn);
                 row.setAlignment(Pos.CENTER_LEFT);
                 unblockBtn.setOnAction(e -> {
                     CloudSession.unblockUser(currentUser.email, b.id);

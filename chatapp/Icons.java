@@ -22,6 +22,8 @@ import javafx.scene.text.Font;
 import javafx.scene.text.FontWeight;
 
 import java.io.File;
+import java.util.ArrayList;
+import java.util.List;
 
 /**
  * Vector SVG icon factory (Material / iOS style 24x24 viewBox paths)
@@ -62,6 +64,18 @@ public class Icons {
 
     public static final String PLAY =
         "M8 5v14l11-7z";
+
+    public static final String PAUSE =
+        "M6 19h4V5H6v14zm8-14v14h4V5h-4z";
+
+    public static final String DELETE_TRASH =
+        "M6 19c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z";
+
+    public static final String SEND_OUTLINE =
+        "M3.5 4.5L20.8 11.3C21.4 11.54 21.4 12.46 20.8 12.7L3.5 19.5C2.85 19.76 2.25 19.12 2.55 18.49L5.6 12L2.55 5.51C2.25 4.88 2.85 4.24 3.5 4.5Z";
+
+    public static final String REPLY_ARROW =
+        "M10 18L4 12L10 6V10.2C15.5 10.2 19.5 12.6 20.5 18.5C18.6 15.6 15.6 14.3 10 14.3V18Z";
 
     public static final String CHEVRON_RIGHT =
         "M10 6L8.59 7.41 13.17 12l-4.58 4.59L10 18l6-6z";
@@ -119,6 +133,12 @@ public class Icons {
 
     public static final String BLOCK =
         "M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zM4 12c0-4.42 3.58-8 8-8 1.85 0 3.55.63 4.9 1.69L5.69 16.9C4.63 15.55 4 13.85 4 12zm8 8c-1.85 0-3.55-.63-4.9-1.69L18.31 7.1C19.37 8.45 20 10.15 20 12c0 4.42-3.58 8-8 8z";
+
+    public static final String DEVICES =
+        "M4 6h18V4H4c-1.1 0-2 .9-2 2v11H0v3h14v-3H4V6zm19 2h-6c-.55 0-1 .45-1 1v10c0 .55.45 1 1 1h6c.55 0 1-.45 1-1V9c0-.55-.45-1-1-1zm-1 9h-4v-7h4v7z";
+
+    public static final String SWITCH_ACCOUNT =
+        "M6.99 11L3 15l3.99 4v-3H14v-2H6.99v-3zM21 9l-3.99-4v3H10v2h7.01v3L21 9z";
 
     public static Node svg(String pathData, double size, Color color) {
         SVGPath path = new SVGPath();
@@ -197,16 +217,98 @@ public class Icons {
         return pane;
     }
 
+    private static List<Image> cachedIcoImages;
+
+    public static List<Image> loadWaylinkIcoImages() {
+        if (cachedIcoImages != null) return cachedIcoImages;
+        List<Image> list = new ArrayList<>();
+        try (java.io.InputStream is = Icons.class.getResourceAsStream("Waylink_Logo.ico")) {
+            if (is != null) {
+                byte[] bytes = is.readAllBytes();
+                if (bytes.length >= 6) {
+                    int count = ((bytes[5] & 0xFF) << 8) | (bytes[4] & 0xFF);
+                    for (int i = 0; i < count; i++) {
+                        int e = 6 + i * 16;
+                        if (e + 16 > bytes.length) break;
+                        int w = bytes[e] & 0xFF;
+                        int h = bytes[e + 1] & 0xFF;
+                        if (w == 0) w = 256;
+                        if (h == 0) h = 256;
+                        int sz = leInt(bytes, e + 8);
+                        int off = leInt(bytes, e + 12);
+                        if (off + 4 > bytes.length || off + sz > bytes.length) continue;
+                        if ((bytes[off] & 0xFF) == 0x89 && (bytes[off + 1] & 0xFF) == 0x50) {
+                            Image img = new Image(new java.io.ByteArrayInputStream(bytes, off, sz));
+                            if (!img.isError()) list.add(img);
+                        } else if (leInt(bytes, off) == 40) {
+                            int bpp = ((bytes[off + 15] & 0xFF) << 8) | (bytes[off + 14] & 0xFF);
+                            if (bpp == 32 && off + 40 + w * h * 4 <= bytes.length) {
+                                int pxOff = off + 40;
+                                int[] argb = new int[w * h];
+                                for (int y = 0; y < h; y++) {
+                                    int srcRow = (h - 1 - y) * w * 4;
+                                    for (int x = 0; x < w; x++) {
+                                        int p = pxOff + srcRow + x * 4;
+                                        int b = bytes[p] & 0xFF;
+                                        int g = bytes[p + 1] & 0xFF;
+                                        int r = bytes[p + 2] & 0xFF;
+                                        int a = bytes[p + 3] & 0xFF;
+                                        argb[y * w + x] = (a << 24) | (r << 16) | (g << 8) | b;
+                                    }
+                                }
+                                WritableImage wi = new WritableImage(w, h);
+                                wi.getPixelWriter().setPixels(0, 0, w, h, javafx.scene.image.PixelFormat.getIntArgbInstance(), argb, 0, w);
+                                list.add(wi);
+                            }
+                        }
+                    }
+                }
+            }
+        } catch (Exception ignored) {}
+        cachedIcoImages = list;
+        return list;
+    }
+
+    private static int leInt(byte[] b, int o) {
+        return (b[o] & 0xFF) | ((b[o + 1] & 0xFF) << 8) | ((b[o + 2] & 0xFF) << 16) | ((b[o + 3] & 0xFF) << 24);
+    }
+
     public static Image renderWaylinkTaskbarIcon(double size) {
+        List<Image> ico = loadWaylinkIcoImages();
+        if (!ico.isEmpty()) {
+            Image best = ico.get(0);
+            for (Image im : ico) {
+                if (Math.abs(im.getWidth() - size) < Math.abs(best.getWidth() - size)) {
+                    best = im;
+                }
+            }
+            return best;
+        }
         Node logo = waylinkLogo(size, true);
+        javafx.scene.Scene dummy = new javafx.scene.Scene(new StackPane(logo), size, size, Color.TRANSPARENT);
         SnapshotParameters params = new SnapshotParameters();
         params.setFill(Color.TRANSPARENT);
         WritableImage img = new WritableImage((int) size, (int) size);
-        return logo.snapshot(params, img);
+        return dummy.getRoot().snapshot(params, img);
     }
 
     public static Image renderWaylinkTaskbarIcon() {
         return renderWaylinkTaskbarIcon(128);
+    }
+
+    public static void applyStageIcon(javafx.stage.Stage stage) {
+        if (stage == null) return;
+        List<Image> ico = loadWaylinkIcoImages();
+        if (!ico.isEmpty()) {
+            stage.getIcons().setAll(ico);
+        } else {
+            stage.getIcons().setAll(
+                renderWaylinkTaskbarIcon(16),
+                renderWaylinkTaskbarIcon(32),
+                renderWaylinkTaskbarIcon(64),
+                renderWaylinkTaskbarIcon(128)
+            );
+        }
     }
 
     /**
@@ -375,6 +477,98 @@ public class Icons {
             g.setScaleY(s);
         }
         return new StackPane(new Group(g));
+    }
+
+    public static Node recordingStopIcon(double size) {
+        // Exact geometry from Recording_Stop.svg (viewBox 0 0 100 100)
+        Circle outer = new Circle(50, 50, 46);
+        Rectangle cutout = new Rectangle(31, 29, 38, 42);
+        cutout.setArcWidth(8);
+        cutout.setArcHeight(8);
+        javafx.scene.shape.Shape glyph = javafx.scene.shape.Shape.subtract(outer, cutout);
+        glyph.setFill(Color.web("#FF0000"));
+        double s = size / 100.0;
+        glyph.setScaleX(s);
+        glyph.setScaleY(s);
+        StackPane box = new StackPane(new Group(glyph));
+        box.setMinSize(size, size);
+        box.setPrefSize(size, size);
+        box.setMaxSize(size, size);
+        return box;
+    }
+
+    public static Node sendButtonIcon(double size) {
+        SVGPath path = new SVGPath();
+        path.setContent(SEND_OUTLINE);
+        path.setFill(Color.TRANSPARENT);
+        path.setStroke(Color.web("#22C55E"));
+        path.setStrokeWidth(1.5);
+        path.setStrokeLineCap(javafx.scene.shape.StrokeLineCap.ROUND);
+        path.setStrokeLineJoin(javafx.scene.shape.StrokeLineJoin.ROUND);
+        double scale = size / 24.0;
+        path.setScaleX(scale);
+        path.setScaleY(scale);
+        StackPane box = new StackPane(path);
+        box.setMinSize(size, size);
+        box.setPrefSize(size, size);
+        box.setMaxSize(size, size);
+        return box;
+    }
+
+    public static javafx.scene.control.Button sendIconButton(String tooltipText, Runnable onAction) {
+        javafx.scene.control.Button btn = new javafx.scene.control.Button();
+        btn.setGraphic(sendButtonIcon(20));
+        btn.getStyleClass().add("send-icon-btn");
+        if (tooltipText != null && !tooltipText.isBlank()) {
+            btn.setTooltip(new javafx.scene.control.Tooltip(tooltipText));
+        }
+        if (onAction != null) {
+            btn.setOnAction(e -> onAction.run());
+        }
+        return btn;
+    }
+
+    public static Node replyIcon(boolean darkMode, double size) {
+        SVGPath path = new SVGPath();
+        path.setContent(REPLY_ARROW);
+        path.setFill(Color.TRANSPARENT);
+        path.setStroke(darkMode ? Color.WHITE : Color.BLACK);
+        path.setStrokeWidth(1.5);
+        path.setStrokeLineCap(javafx.scene.shape.StrokeLineCap.ROUND);
+        path.setStrokeLineJoin(javafx.scene.shape.StrokeLineJoin.ROUND);
+        double scale = size / 24.0;
+        path.setScaleX(scale);
+        path.setScaleY(scale);
+        StackPane box = new StackPane(path);
+        box.setMinSize(size, size);
+        box.setPrefSize(size, size);
+        box.setMaxSize(size, size);
+        return box;
+    }
+
+    public static HBox personRow(Models.Contact c, double avatarSize, String secondaryText) {
+        boolean showOnline = c != null && !c.isGroup && c.online;
+        StackPane av = avatar(
+            c == null ? "W" : c.getInitials(),
+            c == null ? Color.web("#6415D5") : c.avatarColor,
+            c == null ? "" : c.avatarPath,
+            avatarSize,
+            showOnline
+        );
+        Label name = new Label(c == null ? "" : c.getDisplayName());
+        name.getStyleClass().add("row-title");
+        HBox row;
+        if (secondaryText != null && !secondaryText.isBlank()) {
+            Label sub = new Label(secondaryText);
+            sub.getStyleClass().add("row-subtitle");
+            javafx.scene.layout.VBox col = new javafx.scene.layout.VBox(2, name, sub);
+            col.setAlignment(Pos.CENTER_LEFT);
+            row = new HBox(10, av, col);
+        } else {
+            row = new HBox(10, av, name);
+        }
+        row.setAlignment(Pos.CENTER_LEFT);
+        return row;
     }
 
     public static StackPane passwordFieldWithToggle(javafx.scene.control.PasswordField pf, boolean darkMode) {

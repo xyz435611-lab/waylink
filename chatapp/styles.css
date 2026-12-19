@@ -158,12 +158,57 @@
     -fx-background-color: #7429E0;
 }
 
+.primary-btn:pressed {
+    -fx-background-color: #5310B8;
+}
+
+.primary-btn:disabled {
+    -fx-opacity: 0.55;
+    -fx-cursor: default;
+}
+
+.auth-field-label {
+    -fx-font-size: 12px;
+    -fx-font-weight: bold;
+    -fx-text-fill: #D1D5DB;
+}
+
+.login-bg.light-auth .auth-field-label {
+    -fx-text-fill: #27272A;
+}
+
+.status-online {
+    -fx-text-fill: #15803D;
+}
+
+.app-root.dark-theme .status-online,
+.login-bg .status-online {
+    -fx-text-fill: #27E85A;
+}
+
+.login-bg.light-auth .status-online {
+    -fx-text-fill: #15803D;
+}
+
+.status-error {
+    -fx-text-fill: #DC2626;
+}
+
+.app-root.dark-theme .status-error,
+.login-bg .status-error {
+    -fx-text-fill: #FF453A;
+}
+
+.login-bg.light-auth .status-error {
+    -fx-text-fill: #DC2626;
+}
+
 .secondary-btn {
     -fx-background-color: #EDE9FE;
     -fx-text-fill: #6415D5;
     -fx-font-size: 13px;
     -fx-font-weight: bold;
-    -fx-background-radius: 10;
+    -fx-background-radius: 8;
     -fx-padding: 8 14 8 14;
     -fx-cursor: hand;
 }
@@ -294,11 +339,16 @@
     -fx-cursor: hand;
     -fx-padding: 10 16 10 16;
     -fx-alignment: CENTER_LEFT;
+    -fx-background-radius: 8;
+}
+
+.danger-btn:hover {
+    -fx-background-color: rgba(255, 69, 58, 0.10);
 }
 
 .search-box {
     -fx-background-color: -bg-secondary;
-    -fx-background-radius: 10;
+    -fx-background-radius: 8;
     -fx-padding: 6 12 6 12;
 }
 
@@ -347,8 +397,8 @@
     -fx-text-fill: #FFFFFF;
     -fx-font-size: 11px;
     -fx-font-weight: bold;
-    -fx-background-radius: 10;
-    -fx-padding: 1 6 1 6;
+    -fx-background-radius: 8;
+    -fx-padding: 1 7 1 7;
     -fx-min-width: 20;
     -fx-alignment: CENTER;
 }
@@ -484,7 +534,9 @@
 .card-group {
     -fx-background-color: -bg-primary;
     -fx-border-color: -border-color;
-    -fx-border-width: 1 0 1 0;
+    -fx-border-width: 1;
+    -fx-border-radius: 10;
+    -fx-background-radius: 10;
 }
 
 .card-row {
@@ -518,7 +570,7 @@
     -fx-background-color: transparent;
     -fx-cursor: hand;
     -fx-padding: 4 8 4 8;
-    -fx-background-radius: 10;
+    -fx-background-radius: 8;
 }
 
 .nav-tab:hover {
@@ -707,8 +759,8 @@
 .context-menu {
     -fx-background-color: -bg-primary;
     -fx-border-color: -border-color;
-    -fx-border-radius: 10;
-    -fx-background-radius: 10;
+    -fx-border-radius: 8;
+    -fx-background-radius: 8;
 }
 
 .menu-item .label {
@@ -785,6 +837,11 @@
     -fx-cursor: hand;
 }
 
+.emoji-cat-btn:hover {
+    -fx-background-color: -bg-hover;
+    -fx-text-fill: -text-primary;
+}
+
 .emoji-cat-btn-active {
     -fx-background-color: #6415D5;
     -fx-text-fill: #FFFFFF;
@@ -840,4 +897,107 @@
 .emoji-menu .tab-pane .tab:selected {
     -fx-text-fill: -accent-blue;
     -fx-font-weight: bold;
+}
+
+/* ==================== SEND ICON, REPLY PREVIEW & VOICE UI ==================== */
+.send-icon-btn {
+    -fx-background-color: transparent;
+    -fx-background-radius: 8;
+    -fx-padding: 6 8 6 8;
+    -fx-cursor: hand;
+}
+
+.send-icon-btn:hover {
+    -fx-background-color: rgba(34, 197, 94, 0.14);
+}
+
+.send-icon-btn:disabled {
+    -fx-opacity: 0.45;
+    -fx-cursor: default;
+}
+
+.reply-preview-bar {
+    -fx-background-color: -bg-primary;
+    -fx-border-color: -border-color transparent transparent transparent;
+    -fx-border-width: 1 0 0 0;
+    -fx-padding: 8 14 8 14;
+}
+
+.reply-preview-box {
+    -fx-background-color: rgba(100, 21, 213, 0.10);
+    -fx-background-radius: 6;
+    -fx-border-color: rgba(100, 21, 213, 0.35);
+    -fx-border-width: 1;
+    -fx-border-radius: 6;
+    -fx-padding: 6 10 6 10;
+}
+
+.hover-action-btn {
+    -fx-background-color: -bg-secondary;
+    -fx-border-color: -border-color;
+    -fx-border-width: 1;
+    -fx-background-radius: 8;
+    -fx-border-radius: 8;
+    -fx-padding: 4;
+    -fx-cursor: hand;
+}
+
+.hover-action-btn:hover {
+    -fx-background-color: -bg-hover;
+}
+
+.voice-speed-btn {
+    -fx-background-color: rgba(100, 21, 213, 0.16);
+    -fx-text-fill: #6415D5;
+    -fx-font-size: 11px;
+    -fx-font-weight: bold;
+    -fx-background-radius: 6;
+    -fx-padding: 3 7 3 7;
+    -fx-cursor: hand;
+}
+
+.app-root.dark-theme .voice-speed-btn {
+    -fx-background-color: rgba(39, 232, 90, 0.15);
+    -fx-text-fill: #27E85A;
+}
+
+.voice-speed-btn:hover {
+    -fx-opacity: 0.85;
+}
+
+/* ==================== THEMED LISTVIEW (Modals: Add Member / Forward / Share) ==================== */
+.list-view {
+    -fx-background-color: -bg-secondary;
+    -fx-control-inner-background: -bg-secondary;
+    -fx-control-inner-background-alt: -bg-secondary;
+    -fx-border-color: -border-color;
+    -fx-border-width: 1;
+    -fx-border-radius: 8;
+    -fx-background-radius: 8;
+    -fx-padding: 4;
+}
+
+.list-view:focused {
+    -fx-border-color: #6415D5;
+}
+
+.list-view .list-cell {
+    -fx-background-color: transparent;
+    -fx-text-fill: -text-primary;
+    -fx-background-radius: 6;
+    -fx-padding: 6 8 6 8;
+}
+
+.list-view .list-cell:empty {
+    -fx-background-color: transparent;
+}
+
+.list-view .list-cell:filled:hover {
+    -fx-background-color: -bg-hover;
+}
+
+.list-view .list-cell:filled:selected,
+.list-view .list-cell:filled:selected:focused {
+    -fx-background-color: -bg-selected;
+    -fx-text-fill: -text-primary;
 }

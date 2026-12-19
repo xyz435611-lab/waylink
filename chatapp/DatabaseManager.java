@@ -86,6 +86,22 @@ public class DatabaseManager {
                 st.execute("ALTER TABLE messages ADD COLUMN IF NOT EXISTS media_name VARCHAR(255) DEFAULT ''");
                 st.execute("ALTER TABLE messages ADD COLUMN IF NOT EXISTS media_size VARCHAR(50) DEFAULT ''");
                 st.execute("ALTER TABLE messages ADD COLUMN IF NOT EXISTS media_path TEXT DEFAULT ''");
+                st.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS session_ttl_days INT DEFAULT 30");
+                st.execute("""
+                    CREATE TABLE IF NOT EXISTS user_sessions (
+                        id BIGSERIAL PRIMARY KEY,
+                        user_id BIGINT NOT NULL,
+                        device_id VARCHAR(255) NOT NULL,
+                        refresh_token_hash TEXT NOT NULL,
+                        ip_address VARCHAR(45),
+                        device_name VARCHAR(255),
+                        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                        last_active_at TIMESTAMP,
+                        expires_at TIMESTAMP,
+                        revoked BOOLEAN DEFAULT FALSE
+                    )
+                """);
+                st.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_user_sessions_user_device ON user_sessions (user_id, device_id)");
             }
             dbAvailable = true;
         } catch (Exception e) {

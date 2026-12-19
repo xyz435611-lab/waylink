@@ -55,7 +55,7 @@ public class ThemeHelper {
             if (pane.getScene() != null) {
                 styleScene(pane.getScene(), darkMode);
                 if (pane.getScene().getWindow() instanceof javafx.stage.Stage st) {
-                    st.getIcons().setAll(Icons.renderWaylinkTaskbarIcon(32), Icons.renderWaylinkTaskbarIcon(128));
+                    Icons.applyStageIcon(st);
                 }
             }
         });

@@ -189,7 +189,7 @@ public final class VerifyEmailView extends StackPane {
                     Platform.runLater(() -> {
                         resendBtn.setDisable(false);
                         statusLbl.setText("A new verification code was sent to " + user.email);
-                        statusLbl.setStyle("-fx-text-fill: #27E85A; -fx-font-size: 12px;");
+                        statusLbl.setStyle("-fx-text-fill: " + (dark ? "#27E85A;" : "#15803D;") + " -fx-font-size: 12px;");
                         statusLbl.setVisible(true);
                         statusLbl.setManaged(true);
                     });

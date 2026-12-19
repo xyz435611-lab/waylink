@@ -65,7 +65,7 @@ public final class SignUpView extends StackPane {
                 strengthLbl.setStyle("-fx-font-size: 11px; -fx-text-fill: #FF453A;");
             } else {
                 strengthLbl.setText("Strong password");
-                strengthLbl.setStyle("-fx-font-size: 11px; -fx-text-fill: #27E85A;");
+                strengthLbl.setStyle("-fx-font-size: 11px; -fx-text-fill: " + (UITheme.isDark() ? "#27E85A;" : "#15803D;"));
             }
         });
 
@@ -195,7 +195,7 @@ public final class SignUpView extends StackPane {
 
     private Label lbl(String text) {
         Label l = new Label(text);
-        l.setStyle("-fx-font-size: 12px; -fx-font-weight: bold; -fx-text-fill: #D1D5DB;");
+        l.getStyleClass().add("auth-field-label");
         return l;
     }
 

@@ -30,13 +30,13 @@ public final class LoginView extends StackPane {
         subtitle.getStyleClass().add("login-subtitle");
 
         Label emailLabel = new Label("Email");
-        emailLabel.setStyle("-fx-font-size: 12px; -fx-font-weight: bold; -fx-text-fill: #D1D5DB;");
+        emailLabel.getStyleClass().add("auth-field-label");
         TextField emailField = new TextField();
         emailField.setPromptText("you@gmail.com");
         emailField.getStyleClass().add("login-field");
 
         Label passLabel = new Label("Password");
-        passLabel.setStyle("-fx-font-size: 12px; -fx-font-weight: bold; -fx-text-fill: #D1D5DB;");
+        passLabel.getStyleClass().add("auth-field-label");
         PasswordField passwordField = new PasswordField();
         passwordField.setPromptText("Enter your password");
         passwordField.getStyleClass().add("login-field");
@@ -106,7 +106,7 @@ public final class LoginView extends StackPane {
 
         Button signUpLink = new Button("Create Account");
         signUpLink.getStyleClass().add("link-btn");
-        signUpLink.setStyle("-fx-text-fill: #27E85A;");
+        signUpLink.setStyle("-fx-text-fill: " + (UITheme.isDark() ? "#27E85A;" : "#6415D5;"));
         signUpLink.setOnAction(e -> onGoToSignUp.run());
 
         HBox footerRow = new HBox(12, backBtn, signUpLink);

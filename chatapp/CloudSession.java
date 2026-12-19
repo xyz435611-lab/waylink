@@ -17,6 +17,7 @@ public class CloudSession {
     );
 
     public record LoginResult(Models.UserProfile user, boolean needsVerification) {}
+    public record SessionsListResult(int ttlDays, List<Models.DeviceSession> sessions) {}
 
     private static WaylinkSocketClient client;
 
@@ -52,39 +53,201 @@ public class CloudSession {
 
     public static LoginResult login(String email, String password) throws Exception {
         WaylinkSocketClient c = ensureConnected();
-        String res = c.callRpc("LOGIN", enc(email), enc(password));
-        // Server replies: needsCode|sessionToken|user  (token empty when OTP required)
-        String[] f = res.split("\\|", 3);
+        SessionStore.SavedSession existing = SessionStore.getSavedAccount(email);
+        String existingJwt = (existing != null && SessionStore.shouldSkip2FA(email)) ? existing.accessJwt() : "";
+        String res = c.callRpc("LOGIN",
+            enc(email),
+            enc(password),
+            enc(SessionStore.getDeviceId()),
+            enc(SessionStore.getDeviceName()),
+            enc(existingJwt)
+        );
+        String[] f = res.split("\\|", 7);
         boolean needsCode = Boolean.parseBoolean(f[0]);
-        String token = f.length > 2 ? f[1] : "";
-        Models.UserProfile user = parseUserProfile(f[f.length - 1]);
-        if (!needsCode && token != null && !token.isBlank()) {
-            SessionStore.save(user.email, token);
-        }
-        // Only skip 2FA when a valid server-verified token exists for this exact email & IP within 5 days
-        if (needsCode && user.twoFactorEnabled && SessionStore.shouldSkip2FA(user.email)) {
-            Models.UserProfile resumed = resume();
-            if (resumed != null && resumed.email != null && resumed.email.equalsIgnoreCase(user.email)) {
-                needsCode = false;
-            }
+        Models.UserProfile user;
+        if (!needsCode && f.length >= 7) {
+            user = parseUserProfile(f[1]);
+            String jwt = dec(f[2]);
+            String refresh = dec(f[3]);
+            long expiresAtMs = parseLongSafe(f[5], System.currentTimeMillis() + 30L * 86400_000L);
+            int ttlDays = (int) parseLongSafe(f[6], 30L);
+            SessionStore.saveSession(user, jwt, refresh, expiresAtMs, ttlDays);
+            c.setAccessJwt(jwt);
+        } else if (f.length == 3 && !needsCode) {
+            // Backward compatibility fallback during rolling server deploy
+            user = parseUserProfile(f[2]);
+        } else {
+            user = parseUserProfile(f[f.length >= 2 ? 1 : 0]);
         }
         return new LoginResult(user, needsCode);
     }
 
-    /** Restores a stored session after an app restart. Returns the user, or null. */
+    /** Restores the active stored session on app launch. Returns the user, or null if expired/revoked. */
     public static Models.UserProfile resume() {
-        String[] sess = SessionStore.load();
-        if (sess == null) return null;
+        return resumeSessionInternal(SessionStore.loadActiveSession());
+    }
+
+    /** Restores a specific saved account from WelcomeView multi-account quick-login. */
+    public static Models.UserProfile resumeAccount(String email) {
+        return resumeSessionInternal(SessionStore.getSavedAccount(email));
+    }
+
+    private static Models.UserProfile resumeSessionInternal(SessionStore.SavedSession s) {
+        if (s == null) return null;
+        if (s.isSessionExpired()) {
+            SessionStore.removeAccount(s.email());
+            return null;
+        }
         try {
             WaylinkSocketClient c = ensureConnected();
-            String res = c.callRpc("RESUME", enc(sess[0]), enc(sess[1]));
-            if (res == null || res.isBlank() || "OK".equals(res)) return null;
-            Models.UserProfile user = parseUserProfile(res);
-            SessionStore.save(user.email, sess[1]);
+            String res = c.callRpc("RESUME",
+                enc(s.accessJwt()),
+                enc(s.refreshToken()),
+                enc(SessionStore.getDeviceId()),
+                enc(SessionStore.getDeviceName())
+            );
+            if (res == null || res.isBlank()) return null;
+            String[] f = res.split("\\|", 6);
+            if (f.length < 6) return null;
+            String newJwt = dec(f[0]);
+            String newRefresh = dec(f[1]);
+            long expiresAtMs = parseLongSafe(f[3], s.sessionExpiresAtMs());
+            int ttlDays = (int) parseLongSafe(f[4], s.ttlDays());
+            Models.UserProfile user = parseUserProfile(f[5]);
+            SessionStore.saveSession(user, newJwt, newRefresh, expiresAtMs, ttlDays);
+            c.setAccessJwt(newJwt);
             return user;
+        } catch (IllegalArgumentException e) {
+            if (e.getMessage() != null && e.getMessage().contains("SESSION_EXPIRED")) {
+                SessionStore.removeAccount(s.email());
+            }
+            return null;
         } catch (Exception e) {
             return null;
         }
+    }
+
+    /** Rotates the 15-minute Access JWT & Refresh Token. Returns false if session expired or was revoked. */
+    public static boolean refreshActiveJwt(String email) {
+        SessionStore.SavedSession s = SessionStore.getSavedAccount(email);
+        if (s == null || s.isSessionExpired()) {
+            SessionStore.removeAccount(email);
+            return false;
+        }
+        try {
+            WaylinkSocketClient c = ensureConnected();
+            String res = c.callRpc("REFRESH_JWT",
+                enc(s.accessJwt()),
+                enc(s.refreshToken()),
+                enc(SessionStore.getDeviceId())
+            );
+            String[] f = res.split("\\|", 3);
+            if (f.length < 3) return false;
+            String newJwt = dec(f[0]);
+            String newRefresh = dec(f[1]);
+            long expMs = parseLongSafe(f[2], s.sessionExpiresAtMs());
+            SessionStore.updateTokens(email, newJwt, newRefresh, expMs);
+            c.setAccessJwt(newJwt);
+            return true;
+        } catch (IllegalArgumentException e) {
+            if (e.getMessage() != null && e.getMessage().contains("SESSION_EXPIRED")) {
+                SessionStore.removeAccount(email);
+                return false;
+            }
+            return !s.isSessionExpired();
+        } catch (Exception e) {
+            return !s.isSessionExpired();
+        }
+    }
+
+    public static String getActiveAccessJwt(String email) {
+        SessionStore.SavedSession s = SessionStore.getSavedAccount(email);
+        return s != null ? s.accessJwt() : "";
+    }
+
+    private static String callAuthenticatedRpc(String email, String action, String... extraEncodedArgs) throws Exception {
+        SessionStore.SavedSession s = SessionStore.getSavedAccount(email);
+        if (s == null || s.isSessionExpired()) {
+            SessionStore.removeAccount(email);
+            throw new IllegalStateException("SESSION_EXPIRED");
+        }
+        long nowSec = System.currentTimeMillis() / 1000L;
+        if (s.exp() > 0 && nowSec + 15 >= s.exp()) {
+            if (!refreshActiveJwt(email)) {
+                throw new IllegalStateException("SESSION_EXPIRED");
+            }
+            s = SessionStore.getSavedAccount(email);
+            if (s == null) throw new IllegalStateException("SESSION_EXPIRED");
+        }
+        WaylinkSocketClient c = ensureConnected();
+        String[] fullArgs = buildAuthArgs(s.accessJwt(), extraEncodedArgs);
+        try {
+            return c.callRpc(action, fullArgs);
+        } catch (IllegalArgumentException e) {
+            if (e.getMessage() != null && e.getMessage().contains("SESSION_EXPIRED")) {
+                if (refreshActiveJwt(email)) {
+                    SessionStore.SavedSession refreshed = SessionStore.getSavedAccount(email);
+                    if (refreshed != null) {
+                        return c.callRpc(action, buildAuthArgs(refreshed.accessJwt(), extraEncodedArgs));
+                    }
+                }
+                SessionStore.removeAccount(email);
+                throw new IllegalStateException("SESSION_EXPIRED");
+            }
+            throw e;
+        }
+    }
+
+    private static String[] buildAuthArgs(String jwt, String[] extra) {
+        String[] args = new String[1 + (extra == null ? 0 : extra.length)];
+        args[0] = enc(jwt);
+        if (extra != null && extra.length > 0) {
+            System.arraycopy(extra, 0, args, 1, extra.length);
+        }
+        return args;
+    }
+
+    public static SessionsListResult listSessions(String email) throws Exception {
+        String res = callAuthenticatedRpc(email, "LIST_SESSIONS");
+        String[] top = res.split("\\|", 2);
+        int ttlDays = (int) parseLongSafe(top[0], 30L);
+        List<Models.DeviceSession> list = new ArrayList<>();
+        if (top.length > 1 && !top[1].isBlank()) {
+            for (String item : top[1].split(";")) {
+                if (item.isBlank()) continue;
+                String[] f = item.split(",", 8);
+                if (f.length < 8) continue;
+                list.add(new Models.DeviceSession(
+                    parseLongSafe(f[0], 0L),
+                    dec(f[1]),
+                    dec(f[2]),
+                    dec(f[3]),
+                    parseLongSafe(f[4], 0L),
+                    parseLongSafe(f[5], 0L),
+                    parseLongSafe(f[6], 0L),
+                    Boolean.parseBoolean(f[7])
+                ));
+            }
+        }
+        return new SessionsListResult(ttlDays, list);
+    }
+
+    public static void revokeSession(String email, long targetSessionId) throws Exception {
+        callAuthenticatedRpc(email, "REVOKE_SESSION", enc(String.valueOf(targetSessionId)));
+    }
+
+    public static int revokeOtherSessions(String email) throws Exception {
+        String res = callAuthenticatedRpc(email, "REVOKE_OTHER_SESSIONS");
+        return (int) parseLongSafe(res, 0L);
+    }
+
+    public static long setSessionTtl(String email, int ttlDays) throws Exception {
+        String res = callAuthenticatedRpc(email, "SET_SESSION_TTL", enc(String.valueOf(ttlDays)));
+        String[] f = res.split("\\|", 2);
+        long newExp = parseLongSafe(f[0], System.currentTimeMillis() + ttlDays * 86400_000L);
+        int confirmedDays = f.length > 1 ? (int) parseLongSafe(f[1], ttlDays) : ttlDays;
+        SessionStore.updateSessionExpiry(email, newExp, confirmedDays);
+        return newExp;
     }
 
     /** Check if 2FA should be skipped for the given email (same IP, within 5 days) */
@@ -92,12 +255,24 @@ public class CloudSession {
         return SessionStore.shouldSkip2FA(email);
     }
 
-    /** Clears the stored session (called on explicit log out). */
+    /** Detaches active auto-login without revoking saved tokens so user can switch/add accounts on WelcomeView. */
+    public static void switchAccount() {
+        SessionStore.clearActiveOnly();
+    }
+
+    /** Revokes and clears a specific account's stored session (called on explicit log out or remove account). */
     public static void logout(String email) {
-        SessionStore.clear();
+        SessionStore.SavedSession s = SessionStore.getSavedAccount(email);
+        String tokenOrEmail = (s != null && !s.accessJwt().isBlank()) ? s.accessJwt() : (email == null ? "" : email);
+        SessionStore.removeAccount(email);
         new Thread(() -> {
-            try { ensureConnected().callRpc("LOGOUT", enc(email)); } catch (Exception ignored) {}
+            try { ensureConnected().callRpc("LOGOUT", enc(tokenOrEmail)); } catch (Exception ignored) {}
         }).start();
+    }
+
+    private static long parseLongSafe(String raw, long fallback) {
+        if (raw == null || raw.isBlank()) return fallback;
+        try { return Long.parseLong(raw.trim()); } catch (NumberFormatException e) { return fallback; }
     }
 
     public static Models.UserProfile register(String email, String password, String username,
@@ -111,12 +286,24 @@ public class CloudSession {
     }
 
     public static boolean verifyCode(String email, String code) throws Exception {
-        String res = ensureConnected().callRpc("VERIFY", enc(email), enc(code));
-        // Server replies: VERIFIED|sessionToken
-        String[] f = res.split("\\|", 2);
+        WaylinkSocketClient c = ensureConnected();
+        String res = c.callRpc("VERIFY",
+            enc(email),
+            enc(code),
+            enc(SessionStore.getDeviceId()),
+            enc(SessionStore.getDeviceName())
+        );
+        // Server replies: VERIFIED|encJwt|encRefresh|sid|expiresAtMs|ttlDays|serializedUser
+        String[] f = res.split("\\|", 7);
         boolean ok = "VERIFIED".equals(f[0]);
-        if (ok && f.length > 1 && !f[1].isBlank()) {
-            SessionStore.save(email, f[1]);
+        if (ok && f.length >= 7) {
+            String jwt = dec(f[1]);
+            String refresh = dec(f[2]);
+            long expiresAtMs = parseLongSafe(f[4], System.currentTimeMillis() + 30L * 86400_000L);
+            int ttlDays = (int) parseLongSafe(f[5], 30L);
+            Models.UserProfile user = parseUserProfile(f[6]);
+            SessionStore.saveSession(user, jwt, refresh, expiresAtMs, ttlDays);
+            c.setAccessJwt(jwt);
         }
         return ok;
     }
@@ -245,7 +432,8 @@ public class CloudSession {
                     m.senderName = sender;
                     list.add(m);
                 } else {
-                    Models.Message m = new Models.Message(msgId, body, epoch, outgoing, st);
+                    Models.Message m = new Models.Message(msgId, "", epoch, outgoing, st);
+                    Models.Message.decodeWireBody(body, m);
                     m.senderName = sender;
                     list.add(m);
                 }

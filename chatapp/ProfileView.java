@@ -14,11 +14,14 @@ public final class ProfileView extends BorderPane {
 
     private final Models.UserProfile user;
     private final Consumer<Models.UserProfile> onProfileUpdated;
+    private final Runnable onSwitchAccount;
     private final Runnable onLogout;
 
-    public ProfileView(Models.UserProfile user, Consumer<Models.UserProfile> onProfileUpdated, Runnable onLogout) {
+    public ProfileView(Models.UserProfile user, Consumer<Models.UserProfile> onProfileUpdated,
+                       Runnable onSwitchAccount, Runnable onLogout) {
         this.user = user;
         this.onProfileUpdated = onProfileUpdated;
+        this.onSwitchAccount = onSwitchAccount;
         this.onLogout = onLogout;
         getStyleClass().add("grouped-bg");
         render();
@@ -53,6 +56,7 @@ public final class ProfileView extends BorderPane {
             if (f != null) {
                 user.avatarPath = f.getAbsolutePath();
                 CloudSession.updateProfile(user);
+                syncSavedVaultMetadata();
                 if (onProfileUpdated != null) onProfileUpdated.accept(user);
                 hero.getChildren().set(0, Icons.avatar(user.getInitials(), user.avatarColor, user.avatarPath, 82, true));
             }
@@ -98,7 +102,8 @@ public final class ProfileView extends BorderPane {
         infoCard.getStyleClass().add("card-group");
 
         Label savedMsg = new Label("Profile updated!");
-        savedMsg.setStyle("-fx-text-fill: #27E85A; -fx-font-size: 12px;");
+        savedMsg.getStyleClass().add("status-online");
+        savedMsg.setStyle("-fx-font-size: 12px;");
         savedMsg.setVisible(false);
         savedMsg.setManaged(false);
 
@@ -113,11 +118,20 @@ public final class ProfileView extends BorderPane {
             user.country = countryBox.getValue() == null ? "" : countryBox.getValue().trim();
             user.bio = bioField.getText().trim();
             CloudSession.updateProfile(user);
+            syncSavedVaultMetadata();
             if (onProfileUpdated != null) onProfileUpdated.accept(user);
             fullName.setText(user.getFullName());
-            status.setText("online \u2022 " + user.username);
+            status.setText("Online  " + user.username);
             savedMsg.setVisible(true);
             savedMsg.setManaged(true);
+        });
+
+        Button switchAccBtn = new Button("Switch / Add Account", Icons.svg(Icons.SWITCH_ACCOUNT, 16, Color.web("#6415D5")));
+        switchAccBtn.getStyleClass().add("secondary-btn");
+        switchAccBtn.setMaxWidth(Double.MAX_VALUE);
+        switchAccBtn.setAlignment(Pos.CENTER);
+        switchAccBtn.setOnAction(e -> {
+            if (onSwitchAccount != null) onSwitchAccount.run();
         });
 
         Button logoutBtn = new Button("Log Out", Icons.svg(Icons.LOGOUT, 16, Color.web("#FF453A")));
@@ -125,8 +139,9 @@ public final class ProfileView extends BorderPane {
         logoutBtn.setMaxWidth(Double.MAX_VALUE);
         logoutBtn.setAlignment(Pos.CENTER);
         logoutBtn.setOnAction(e -> onLogout.run());
-        VBox logoutCard = new VBox(logoutBtn);
+        VBox logoutCard = new VBox(8, switchAccBtn, logoutBtn);
         logoutCard.getStyleClass().add("card-group");
+        logoutCard.setPadding(new Insets(10));
 
         VBox container = new VBox(16, hero, infoCard, savedMsg, saveBtn, logoutCard);
         container.setMaxWidth(480);
@@ -140,6 +155,13 @@ public final class ProfileView extends BorderPane {
 
         setTop(header);
         setCenter(scroll);
+    }
+
+    private void syncSavedVaultMetadata() {
+        SessionStore.SavedSession s = SessionStore.getSavedAccount(user.email);
+        if (s != null) {
+            SessionStore.saveSession(user, s.accessJwt(), s.refreshToken(), s.sessionExpiresAtMs(), s.ttlDays());
+        }
     }
 
     private HBox row(String label, javafx.scene.Node field) {

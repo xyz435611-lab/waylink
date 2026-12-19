@@ -10,6 +10,7 @@ import java.awt.*;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Iterator;
@@ -66,6 +67,9 @@ public class MediaHelper {
     public static class VoiceRecorder {
         private TargetDataLine line;
         private File outFile;
+        private volatile boolean recording = false;
+        private volatile double currentLevel = 0.08;
+        private Thread recordThread;
 
         public void start() throws Exception {
             AudioFormat format = new AudioFormat(16000, 16, 1, true, false);
@@ -80,24 +84,89 @@ public class MediaHelper {
             Path dir = Path.of("chatapp_media");
             Files.createDirectories(dir);
             outFile = dir.resolve("voice_" + System.currentTimeMillis() + ".wav").toFile();
+            recording = true;
 
-            Thread t = new Thread(() -> {
-                try (AudioInputStream ais = new AudioInputStream(line)) {
+            ByteArrayOutputStream pcmBuffer = new ByteArrayOutputStream();
+            recordThread = new Thread(() -> {
+                byte[] buf = new byte[1024];
+                while (recording && line != null && line.isOpen()) {
+                    int n = line.read(buf, 0, buf.length);
+                    if (n > 0) {
+                        pcmBuffer.write(buf, 0, n);
+                        double sumSq = 0;
+                        int samples = n / 2;
+                        for (int i = 0; i + 1 < n; i += 2) {
+                            short s = (short) ((buf[i + 1] << 8) | (buf[i] & 0xFF));
+                            double norm = s / 32768.0;
+                            sumSq += norm * norm;
+                        }
+                        double rms = samples > 0 ? Math.sqrt(sumSq / samples) : 0;
+                        currentLevel = Math.min(1.0, Math.max(0.10, rms * 3.8));
+                    }
+                }
+                byte[] pcm = pcmBuffer.toByteArray();
+                try (java.io.ByteArrayInputStream bais = new java.io.ByteArrayInputStream(pcm);
+                     AudioInputStream ais = new AudioInputStream(bais, format, pcm.length / format.getFrameSize())) {
                     AudioSystem.write(ais, AudioFileFormat.Type.WAVE, outFile);
-                } catch (Exception ignored) {}
+                } catch (IOException ignored) {}
             });
-            t.setDaemon(true);
-            t.start();
+            recordThread.setDaemon(true);
+            recordThread.start();
+        }
+
+        public double getCurrentLevel() {
+            return currentLevel;
         }
 
         public File stop() {
+            recording = false;
             if (line != null) {
                 line.stop();
                 line.close();
                 line = null;
             }
+            if (recordThread != null) {
+                try { recordThread.join(1200); } catch (InterruptedException ignored) {}
+            }
             return outFile;
         }
+    }
+
+    public static double[] extractWavPeaks(String path, int barCount) {
+        double[] peaks = new double[barCount];
+        try {
+            if (path != null && !path.isBlank()) {
+                File f = new File(path);
+                if (f.exists() && f.length() > 44) {
+                    byte[] all = Files.readAllBytes(f.toPath());
+                    int dataStart = 44;
+                    int totalSamples = Math.max(1, (all.length - dataStart) / 2);
+                    int chunk = Math.max(1, totalSamples / barCount);
+                    double maxVal = 0.01;
+                    for (int b = 0; b < barCount; b++) {
+                        int start = b * chunk;
+                        int end = Math.min(totalSamples, start + chunk);
+                        double peak = 0.0;
+                        for (int s = start; s < end; s++) {
+                            int idx = dataStart + s * 2;
+                            if (idx + 1 >= all.length) break;
+                            short sample = (short) ((all[idx + 1] << 8) | (all[idx] & 0xFF));
+                            peak = Math.max(peak, Math.abs(sample) / 32768.0);
+                        }
+                        peaks[b] = peak;
+                        if (peak > maxVal) maxVal = peak;
+                    }
+                    for (int b = 0; b < barCount; b++) {
+                        peaks[b] = Math.min(1.0, Math.max(0.16, peaks[b] / maxVal));
+                    }
+                    return peaks;
+                }
+            }
+        } catch (Exception ignored) {}
+        for (int i = 0; i < barCount; i++) {
+            peaks[i] = 0.25 + 0.65 * Math.abs(Math.sin(i * 0.55 + 0.4));
+        }
+        return peaks;
     }
 
     public static void playWav(String path) {

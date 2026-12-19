@@ -1,5 +1,7 @@
 package chatapp;
 
+import javafx.animation.KeyFrame;
+import javafx.animation.Timeline;
 import javafx.application.Application;
 import javafx.application.Platform;
 import javafx.geometry.Pos;
@@ -9,6 +11,7 @@ import javafx.scene.control.Label;
 import javafx.scene.layout.*;
 import javafx.scene.paint.Color;
 import javafx.stage.Stage;
+import javafx.util.Duration;
 
 import java.net.URL;
 import java.util.ArrayList;
@@ -45,17 +48,14 @@ public class ChatApp extends Application {
 
     private VBox chatTabBtn, contactsTabBtn, settingsTabBtn, profileTabBtn;
     private Label chatBadgeLbl;
+    private Timeline sessionHeartbeatTimer;
+    private volatile boolean refreshingJwt = false;
 
     @Override
     public void start(Stage stage) {
         this.primaryStage = stage;
         stage.setTitle("waylink");
-        stage.getIcons().setAll(
-            Icons.renderWaylinkTaskbarIcon(16),
-            Icons.renderWaylinkTaskbarIcon(32),
-            Icons.renderWaylinkTaskbarIcon(64),
-            Icons.renderWaylinkTaskbarIcon(128)
-        );
+        Icons.applyStageIcon(stage);
         stage.setMinWidth(820);
         stage.setMinHeight(580);
 
@@ -93,7 +93,11 @@ public class ChatApp extends Application {
             selectedLanguage,
             lang -> selectedLanguage = lang,
             this::showLoginScreen,
-            this::showSignUpScreen
+            this::showSignUpScreen,
+            quickUser -> {
+                this.currentUser = quickUser;
+                showMainChatInterface();
+            }
         );
         Scene scene = new Scene(welcome, 980, 680);
         applyStylesheet(scene);
@@ -172,6 +176,10 @@ public class ChatApp extends Application {
                 chatView.openChatWithContact(contact, true);
             },
             contact -> chatView.openSharedMediaDialog(contact),
+            (sharedContact, recipient) -> {
+                switchTab(MenuTab.CHAT);
+                chatView.shareContactTo(sharedContact, recipient);
+            },
             () -> {
                 if (chatView != null) chatView.refreshAllViews();
             }
@@ -223,7 +231,8 @@ public class ChatApp extends Application {
                 contactsView.refresh();
                 chatView.refreshAllViews();
             },
-            () -> switchTab(MenuTab.PROFILE)
+            () -> switchTab(MenuTab.PROFILE),
+            this::handleSessionExpiredOrRevoked
         );
 
         profileView = new ProfileView(
@@ -233,10 +242,21 @@ public class ChatApp extends Application {
                     socketClient.broadcastProfileUpdate(updatedUser);
                 }
             },
-            this::showWelcomeScreen
+            () -> {
+                CloudSession.switchAccount();
+                currentUser = null;
+                showWelcomeScreen();
+            },
+            () -> {
+                String emailToLogout = currentUser != null ? currentUser.email : "";
+                CloudSession.logout(emailToLogout);
+                currentUser = null;
+                showWelcomeScreen();
+            }
         );
 
         connectWebSocket();
+        startSessionHeartbeat();
         updateUnreadBadge();
         switchTab(MenuTab.CHAT);
 
@@ -263,12 +283,74 @@ public class ChatApp extends Application {
                 this::handleRemoteProfileUpdate,
                 () -> primaryStage.setTitle("waylink \u2014 " + currentUser.username + " (Online)")
             );
-            socketClient.authenticateSession(currentUser.email);
+            socketClient.setSessionCallbacks(
+                this::handleSessionExpiredOrRevoked,
+                this::refreshJwtInBackground
+            );
+            String activeJwt = CloudSession.getActiveAccessJwt(currentUser.email);
+            socketClient.authenticateSession(currentUser.email, activeJwt);
             primaryStage.setTitle("waylink \u2014 " + currentUser.username + " (Online)");
             chatView.setSocketClient(socketClient);
         } catch (Exception e) {
             System.err.println("[waylink-ws] Could not connect client: " + e.getMessage());
         }
+    }
+
+    private void startSessionHeartbeat() {
+        stopSessionHeartbeat();
+        sessionHeartbeatTimer = new Timeline(new KeyFrame(Duration.seconds(60), e -> {
+            if (currentUser == null || currentUser.email == null) return;
+            SessionStore.SavedSession s = SessionStore.getSavedAccount(currentUser.email);
+            if (s == null || s.isSessionExpired()) {
+                handleSessionExpiredOrRevoked();
+                return;
+            }
+            long nowSec = System.currentTimeMillis() / 1000L;
+            if (s.exp() > 0 && nowSec + 180 >= s.exp()) {
+                refreshJwtInBackground();
+            }
+        }));
+        sessionHeartbeatTimer.setCycleCount(Timeline.INDEFINITE);
+        sessionHeartbeatTimer.play();
+    }
+
+    private void stopSessionHeartbeat() {
+        if (sessionHeartbeatTimer != null) {
+            sessionHeartbeatTimer.stop();
+            sessionHeartbeatTimer = null;
+        }
+    }
+
+    private void refreshJwtInBackground() {
+        Models.UserProfile u = this.currentUser;
+        if (u == null || u.email == null || refreshingJwt) return;
+        refreshingJwt = true;
+        Thread t = new Thread(() -> {
+            try {
+                boolean valid = CloudSession.refreshActiveJwt(u.email);
+                if (!valid) {
+                    Platform.runLater(this::handleSessionExpiredOrRevoked);
+                } else {
+                    String freshJwt = CloudSession.getActiveAccessJwt(u.email);
+                    WaylinkSocketClient ws = this.socketClient;
+                    if (ws != null && ws.isOpen() && !freshJwt.isBlank()) {
+                        ws.authenticateSession(u.email, freshJwt);
+                    }
+                }
+            } finally {
+                refreshingJwt = false;
+            }
+        }, "waylink-jwt-refresh");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    private void handleSessionExpiredOrRevoked() {
+        if (currentUser == null) return;
+        String expiredEmail = currentUser.email;
+        currentUser = null;
+        SessionStore.removeAccount(expiredEmail);
+        showWelcomeScreen();
     }
 
     private void handleRemoteProfileUpdate(String email, String first, String last,
@@ -290,6 +372,7 @@ public class ChatApp extends Application {
     }
 
     private void disconnectSocket() {
+        stopSessionHeartbeat();
         CloudSession.close();
         socketClient = null;
     }

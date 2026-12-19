@@ -86,6 +86,7 @@ public class WaylinkSocketClient extends WebSocketClient {
     }
 
     private final String userEmail;
+    private volatile String accessJwt = "";
     private Consumer<Set<String>> onOnlineListUpdate;
     private DirectMessageHandler onDirectMessage;
     private GroupMessageHandler onGroupMessage;
@@ -96,11 +97,22 @@ public class WaylinkSocketClient extends WebSocketClient {
     private MediaHandler onMedia;
     private ProfileUpdateHandler onProfileUpdate;
     private Runnable onConnectedStatus;
+    private Runnable onSessionRevoked;
+    private Runnable onJwtRefreshRequired;
     private final Map<String, CompletableFuture<String>> pendingRpcs = new ConcurrentHashMap<>();
 
     public WaylinkSocketClient(String serverUri, String userEmail) throws Exception {
         super(new URI(serverUri));
         this.userEmail = userEmail == null ? "" : userEmail.trim().toLowerCase();
+    }
+
+    public void setAccessJwt(String accessJwt) {
+        this.accessJwt = accessJwt == null ? "" : accessJwt.trim();
+    }
+
+    public void setSessionCallbacks(Runnable onSessionRevoked, Runnable onJwtRefreshRequired) {
+        this.onSessionRevoked = onSessionRevoked;
+        this.onJwtRefreshRequired = onJwtRefreshRequired;
     }
 
     public void setHandlers(Consumer<Set<String>> onOnlineListUpdate,
@@ -128,7 +140,11 @@ public class WaylinkSocketClient extends WebSocketClient {
     @Override
     public void onOpen(ServerHandshake handshakedata) {
         if (userEmail != null && !userEmail.isEmpty()) {
-            send("AUTH|" + sanitizeToken(userEmail));
+            if (accessJwt != null && !accessJwt.isEmpty()) {
+                send("AUTH|" + sanitizeToken(userEmail) + "|" + sanitizeToken(accessJwt));
+            } else {
+                send("AUTH|" + sanitizeToken(userEmail));
+            }
             send("GET_ONLINE");
         }
         if (onConnectedStatus != null) {
@@ -153,8 +169,17 @@ public class WaylinkSocketClient extends WebSocketClient {
     }
 
     public void authenticateSession(String email) {
+        authenticateSession(email, this.accessJwt);
+    }
+
+    public void authenticateSession(String email, String jwt) {
+        this.accessJwt = jwt == null ? "" : jwt.trim();
         if (isOpen() && email != null && !email.isBlank()) {
-            send("AUTH|" + sanitizeToken(email).toLowerCase());
+            if (!this.accessJwt.isEmpty()) {
+                send("AUTH|" + sanitizeToken(email).toLowerCase() + "|" + sanitizeToken(this.accessJwt));
+            } else {
+                send("AUTH|" + sanitizeToken(email).toLowerCase());
+            }
             send("GET_ONLINE");
         }
     }
@@ -181,6 +206,14 @@ public class WaylinkSocketClient extends WebSocketClient {
             if (fut != null) {
                 if ("OK".equals(status)) fut.complete(payload);
                 else fut.completeExceptionally(new IllegalArgumentException(decodeStr(payload)));
+            }
+        } else if ("SESSION_REVOKED".equals(cmd)) {
+            if (onSessionRevoked != null) {
+                Platform.runLater(onSessionRevoked);
+            }
+        } else if ("JWT_REFRESH_REQUIRED".equals(cmd)) {
+            if (onJwtRefreshRequired != null) {
+                onJwtRefreshRequired.run();
             }
         } else if ("ONLINE_LIST".equals(cmd)) {
             Set<String> online = new HashSet<>();

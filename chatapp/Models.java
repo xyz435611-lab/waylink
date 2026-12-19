@@ -16,6 +16,17 @@ public class Models {
         SENT, DELIVERED, READ
     }
 
+    public record DeviceSession(
+        long sessionId,
+        String deviceId,
+        String deviceName,
+        String ipAddress,
+        long createdAtEpochMs,
+        long lastActiveEpochMs,
+        long expiresAtEpochMs,
+        boolean currentDevice
+    ) {}
+
     private static final DateTimeFormatter FMT_12 = DateTimeFormatter.ofPattern("h:mm a");
     private static final DateTimeFormatter FMT_24 = DateTimeFormatter.ofPattern("HH:mm");
 
@@ -62,8 +73,14 @@ public class Models {
         }
 
         public String getFullName() {
-            String full = (firstName + " " + lastName).trim();
-            return full.isEmpty() ? username : full;
+            String full = (firstName == null ? "" : firstName.trim()) + " " + (lastName == null ? "" : lastName.trim());
+            full = full.trim();
+            if (!full.isEmpty()) return full;
+            return username == null ? "" : username.trim();
+        }
+
+        public String getDisplayName() {
+            return getFullName();
         }
 
         public String getInitials() {
@@ -135,8 +152,14 @@ public class Models {
         }
 
         public String getFullName() {
-            String full = (firstName + " " + lastName).trim();
-            return full.isEmpty() ? username : full;
+            String full = (firstName == null ? "" : firstName.trim()) + " " + (lastName == null ? "" : lastName.trim());
+            full = full.trim();
+            if (!full.isEmpty()) return full;
+            return username == null ? "" : username.trim();
+        }
+
+        public String getDisplayName() {
+            return getFullName();
         }
 
         public String getInitials() {
@@ -151,9 +174,7 @@ public class Models {
 
         @Override
         public String toString() {
-            if (isGroup) return getFullName();
-            String uname = username == null ? "" : username.replace("@", "").trim();
-            return uname.isEmpty() ? getFullName() : getFullName() + " (" + uname + ")";
+            return getDisplayName();
         }
     }
 
@@ -170,6 +191,56 @@ public class Models {
         public String attachmentSize;
         public String attachmentPath;
         public Color attachmentThumbColor;
+        public String replyToMsgId;
+        public String replyToSender;
+        public String replyToPreview;
+
+        private static final String REPLY_PREFIX = "[[WL_R:";
+        private static final String REPLY_SUFFIX = "]]\n";
+
+        public static String encodeWireBody(Message m) {
+            String body = m.text == null ? "" : m.text;
+            if (m.replyToPreview == null || m.replyToPreview.isBlank()) return body;
+            String idB64 = encB64(m.replyToMsgId == null ? "" : m.replyToMsgId);
+            String senderB64 = encB64(m.replyToSender == null ? "" : m.replyToSender);
+            String prevB64 = encB64(m.replyToPreview);
+            return REPLY_PREFIX + idB64 + "|" + senderB64 + "|" + prevB64 + REPLY_SUFFIX + body;
+        }
+
+        public static void decodeWireBody(String raw, Message target) {
+            if (raw == null) {
+                target.text = "";
+                return;
+            }
+            if (raw.startsWith(REPLY_PREFIX)) {
+                int end = raw.indexOf(REPLY_SUFFIX);
+                if (end > REPLY_PREFIX.length()) {
+                    String meta = raw.substring(REPLY_PREFIX.length(), end);
+                    String[] p = meta.split("\\|", 3);
+                    if (p.length == 3) {
+                        target.replyToMsgId = decB64(p[0]);
+                        target.replyToSender = decB64(p[1]);
+                        target.replyToPreview = decB64(p[2]);
+                        target.text = raw.substring(end + REPLY_SUFFIX.length());
+                        return;
+                    }
+                }
+            }
+            target.text = raw;
+        }
+
+        private static String encB64(String s) {
+            return java.util.Base64.getEncoder().encodeToString((s == null ? "" : s).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        }
+
+        private static String decB64(String b64) {
+            if (b64 == null || b64.isEmpty()) return "";
+            try {
+                return new String(java.util.Base64.getDecoder().decode(b64), java.nio.charset.StandardCharsets.UTF_8);
+            } catch (Exception e) {
+                return "";
+            }
+        }
 
         public Message(String text, long timestamp, boolean outgoing, DeliveryStatus status) {
             this.msgId = UUID.randomUUID().toString().substring(0, 12);
@@ -202,10 +273,13 @@ public class Models {
     public static class ChatThread {
         public Contact contact;
         public List<Message> messages = new ArrayList<>();
+        public List<Message> secretMessages = new ArrayList<>();
         public int unreadCount;
         public boolean privateMode;
         public String pinnedMsgId;
         public String pinnedPreview;
+        public String secretPinnedMsgId;
+        public String secretPinnedPreview;
 
         public ChatThread(Contact contact, int unreadCount, List<Message> initialMessages) {
             this.contact = contact;
@@ -213,9 +287,13 @@ public class Models {
             this.messages.addAll(initialMessages);
         }
 
+        public List<Message> activeMessages() {
+            return privateMode ? secretMessages : messages;
+        }
+
         public String getLastMessagePreview() {
             if (contact.typing) return "typing...";
-            if (privateMode) return "\uD83D\uDD12 Private Chat";
+            if (privateMode) return "Secret Chat";
             if (messages.isEmpty()) return "No messages yet";
             Message last = messages.get(messages.size() - 1);
             if (last.attachmentName != null) {
@@ -225,8 +303,9 @@ public class Models {
         }
 
         public String getLastTime(boolean use24Hour) {
-            if (messages.isEmpty()) return "";
-            return formatTime(messages.get(messages.size() - 1).timestamp, use24Hour);
+            List<Message> list = activeMessages();
+            if (list.isEmpty()) return "";
+            return formatTime(list.get(list.size() - 1).timestamp, use24Hour);
         }
     }
 }
