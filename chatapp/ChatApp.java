@@ -118,11 +118,22 @@ public class ChatApp extends Application {
             },
             this::showVerifyScreen,
             this::showWelcomeScreen,
-            this::showSignUpScreen
+            this::showSignUpScreen,
+            this::showForgotPasswordScreen
         );
         Scene loginScene = new Scene(loginView, 980, 680);
         applyStylesheet(loginScene);
         primaryStage.setScene(loginScene);
+    }
+
+    private void showForgotPasswordScreen(String prefillEmail) {
+        ForgotPasswordView forgotView = new ForgotPasswordView(
+            prefillEmail,
+            this::showLoginScreen
+        );
+        Scene scene = new Scene(forgotView, 980, 680);
+        applyStylesheet(scene);
+        primaryStage.setScene(scene);
     }
 
     private void showSignUpScreen() {

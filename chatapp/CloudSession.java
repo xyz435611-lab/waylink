@@ -331,6 +331,19 @@ public class CloudSession {
         ensureConnected().callRpc("RESEND", enc(email));
     }
 
+    public static void requestPasswordReset(String email) throws Exception {
+        ensureConnected().callRpc("FORGOT_PASSWORD", enc(email));
+    }
+
+    public static String verifyResetCode(String email, String code) throws Exception {
+        String res = ensureConnected().callRpc("VERIFY_RESET_CODE", enc(email), enc(code));
+        return dec(res);
+    }
+
+    public static void resetPassword(String email, String resetToken, String newPassword) throws Exception {
+        ensureConnected().callRpc("RESET_PASSWORD", enc(email), enc(resetToken), enc(newPassword));
+    }
+
     public static Models.Contact findUser(String query, String excludeEmail) {
         try {
             String res = ensureConnected().callRpc("FIND_USER", enc(query), enc(excludeEmail));

@@ -92,7 +92,7 @@ public final class CallWindow {
         Label peerHeader = new Label(peer.getFullName());
         peerHeader.setStyle("-fx-font-size: 16px; -fx-font-weight: bold; -fx-text-fill: #F5F5F7;");
 
-        Label modeBadge = new Label((videoCall ? "Video Call" : "Voice Call") + " — P2P Google STUN");
+        Label modeBadge = new Label(videoCall ? "Video Call" : "Voice Call");
         modeBadge.setStyle("-fx-font-size: 11.5px; -fx-text-fill: #8E92A4;");
 
         VBox headerText = new VBox(2, peerHeader, modeBadge);
@@ -122,7 +122,7 @@ public final class CallWindow {
         StackPane bigAvatar = Icons.avatar(peer.getInitials(), peer.avatarColor, peer.avatarPath, 96, false);
         Label bigName = new Label(peer.getFullName());
         bigName.setStyle("-fx-font-size: 22px; -fx-font-weight: bold; -fx-text-fill: #F5F5F7;");
-        statusLbl.setText(incoming ? ("Incoming " + (videoCall ? "video" : "voice") + " call...") : "Calling...");
+        statusLbl.setText(incoming ? ("Incoming " + (videoCall ? "video" : "voice") + " call...") : (peer.online ? "Ringing..." : "Calling..."));
         statusLbl.setStyle("-fx-font-size: 14px; -fx-text-fill: #27E85A;");
 
         peerOverlay.getChildren().setAll(bigAvatar, bigName, statusLbl);
@@ -247,7 +247,7 @@ public final class CallWindow {
         accepted = true;
         cancelRingTimeout();
         buildActiveCallControls();
-        statusLbl.setText("Connecting via Google STUN...");
+        statusLbl.setText("Connecting...");
 
         initEngine();
         new Thread(() -> {
@@ -259,11 +259,16 @@ public final class CallWindow {
     public void handleSignal(String signalType, String payload) {
         if (closed) return;
         switch (signalType) {
+            case "RINGING" -> {
+                if (!accepted) {
+                    statusLbl.setText("Ringing...");
+                }
+            }
             case "ACCEPT" -> {
                 if (accepted) return;
                 accepted = true;
                 cancelRingTimeout();
-                statusLbl.setText("Connecting via Google STUN...");
+                statusLbl.setText("Connecting...");
                 initEngine();
                 new Thread(() -> engine.startPeerConnection(true), "waylink-rtc-offer").start();
             }

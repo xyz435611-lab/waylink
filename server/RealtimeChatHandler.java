@@ -375,6 +375,9 @@ final class RealtimeChatHandler {
             return;
         }
         peerSocket.send("RTC_SIGNAL|" + actor.email() + "|" + recipient + "|" + callId + "|" + signalType + "|" + encode(payload));
+        if ("INVITE".equals(signalType) && socket.isOpen()) {
+            socket.send("RTC_SIGNAL|" + recipient + "|" + actor.email() + "|" + callId + "|RINGING|" + encode(""));
+        }
     }
 
     // ==================== PRESENCE, GROUP & PERSISTENCE HELPERS ====================

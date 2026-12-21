@@ -70,20 +70,42 @@ public class EmailService {
     }
 
     public static void sendVerificationEmail(String recipientEmail, String username, String code) throws Exception {
+        sendCodeEmail(
+            recipientEmail,
+            username,
+            code,
+            "Verify your Waylink account",
+            "Use the verification code below to verify your Waylink account. This code expires in 10 minutes.",
+            "If you did not create a Waylink account, you can safely ignore this email."
+        );
+    }
+
+    public static void sendPasswordResetEmail(String recipientEmail, String username, String code) throws Exception {
+        sendCodeEmail(
+            recipientEmail,
+            username,
+            code,
+            "Reset your Waylink password",
+            "Use the verification code below to reset your Waylink password. This code expires in 10 minutes.",
+            "If you did not request a password reset, you can safely ignore this email."
+        );
+    }
+
+    private static void sendCodeEmail(String recipientEmail, String username, String code,
+                                      String subject, String introText, String footerText) throws Exception {
         String validRecipient = validateSingleRecipient(recipientEmail);
-        String subject = "Verify your Waylink account";
         String html = """
             <div style="font-family:Segoe UI,Arial,sans-serif;background:#121318;color:#F5F5F7;padding:28px;border-radius:12px;max-width:480px;">
               <h2 style="margin:0 0 8px 0;">way<span style="color:#27E85A;">link</span></h2>
               <p style="color:#9CA3AF;margin:0 0 18px 0;">Connect. Chat. Share</p>
               <p>Hi <strong>%s</strong>,</p>
-              <p>Use the verification code below to verify your Waylink account. This code expires in 10 minutes.</p>
+              <p>%s</p>
               <div style="background:#181920;border:1px solid #6415D5;border-radius:10px;padding:16px;text-align:center;font-size:28px;font-weight:bold;letter-spacing:6px;color:#27E85A;margin:18px 0;">
                 %s
               </div>
-              <p style="font-size:12px;color:#8E92A4;">If you did not create a Waylink account, you can safely ignore this email.</p>
+              <p style="font-size:12px;color:#8E92A4;">%s</p>
             </div>
-            """.formatted(escapeHtml(username), escapeHtml(code));
+            """.formatted(escapeHtml(username), escapeHtml(introText), escapeHtml(code), escapeHtml(footerText));
 
         // 1. Prefer HTTPS Webhook (works on Render/Koyeb/Fly.io where SMTP ports are blocked)
         String webhook = getWebhookUrl();

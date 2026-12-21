@@ -106,10 +106,10 @@ public final class WebRtcCallEngine {
                 public void onConnectionChange(RTCPeerConnectionState state) {
                     if (closed.get() || state == null) return;
                     switch (state) {
-                        case CONNECTING -> listener.onStatusChanged("Connecting via Google STUN...", false);
-                        case CONNECTED -> listener.onStatusChanged("Connected (P2P)", true);
+                        case CONNECTING -> listener.onStatusChanged("Connecting...", false);
+                        case CONNECTED -> listener.onStatusChanged("Connected", true);
                         case DISCONNECTED -> listener.onStatusChanged("Reconnecting...", false);
-                        case FAILED -> listener.onCallError("Peer-to-peer connection failed (strict NAT/firewall).");
+                        case FAILED -> listener.onCallError("Connection failed.");
                         case CLOSED -> listener.onStatusChanged("Call ended", false);
                         default -> {}
                     }

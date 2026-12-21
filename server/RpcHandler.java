@@ -45,6 +45,9 @@ final class RpcHandler {
                 case "RESUME"                -> handleResume(socket, requestId, frame);
                 case "REFRESH_JWT"           -> handleRefreshJwt(socket, requestId, frame);
                 case "RESEND"                -> handleResend(socket, requestId, frame);
+                case "FORGOT_PASSWORD"       -> handleForgotPassword(socket, requestId, frame);
+                case "VERIFY_RESET_CODE"     -> handleVerifyResetCode(socket, requestId, frame);
+                case "RESET_PASSWORD"        -> handleResetPassword(socket, requestId, frame);
                 case "LOGOUT"                -> handleLogout(socket, requestId, frame);
                 case "LIST_SESSIONS"         -> handleListSessions(socket, requestId);
                 case "REVOKE_SESSION"        -> handleRevokeSession(socket, requestId, frame);
@@ -357,6 +360,148 @@ final class RpcHandler {
         }
         if (username != null) EmailService.sendVerificationEmail(email, username, otpCode);
         sendOk(socket, requestId, "SENT");
+    }
+
+    private void handleForgotPassword(WebSocket socket, String requestId, Frame frame) throws Exception {
+        frame.requireFields(4);
+        String email = frame.decodedEmail(3);
+        if (!email.contains("@") || email.length() < 5) {
+            throw new RequestException("Please enter a valid email address.");
+        }
+        if (!resendLimiter.allow("reset-acct:" + email, 1, 45_000L)
+            || !resendLimiter.allow("reset-ip:" + extractIp(socket), 40, 3_600_000L)) {
+            throw new RequestException("Please wait before requesting another code.");
+        }
+
+        String otpCode = SecurityUtil.generateVerificationCode();
+        String username = null;
+        try (Connection conn = db.borrow(); PreparedStatement upd = conn.prepareStatement("""
+            UPDATE users
+            SET verification_code_hash = ?,
+                verification_expires_at = ?,
+                verification_attempts = 0,
+                reset_token_hash = NULL,
+                reset_token_expires_at = NULL
+            WHERE email = ? AND verified = TRUE
+            RETURNING username
+        """)) {
+            upd.setString(1, SecurityUtil.hashToken(otpCode));
+            upd.setTimestamp(2, Timestamp.from(Instant.now().plusSeconds(600)));
+            upd.setString(3, email);
+            ResultSet rs = upd.executeQuery();
+            if (rs.next()) username = rs.getString("username");
+        }
+        if (username != null) {
+            EmailService.sendPasswordResetEmail(email, username, otpCode);
+        }
+        sendOk(socket, requestId, "SENT");
+    }
+
+    private void handleVerifyResetCode(WebSocket socket, String requestId, Frame frame) throws Exception {
+        frame.requireFields(5);
+        String email = frame.decodedEmail(3);
+        String code = frame.decodedText(4, 16).trim();
+        if (!otpLimiter.allow("reset-otp-ip:" + extractIp(socket), 60, 600_000L)
+            || !otpLimiter.allow("reset-otp-acct:" + email, 8, 600_000L)) {
+            throw new RequestException("Too many verification attempts. Please request a new code.");
+        }
+
+        String resetToken = SecurityUtil.generateToken();
+        try (Connection conn = db.borrow()) {
+            boolean matched = false;
+            try (PreparedStatement consume = conn.prepareStatement("""
+                UPDATE users
+                SET verification_code_hash = NULL,
+                    verification_expires_at = NULL,
+                    verification_attempts = 0,
+                    reset_token_hash = ?,
+                    reset_token_expires_at = ?
+                WHERE email = ?
+                  AND verified = TRUE
+                  AND verification_code_hash = ?
+                  AND verification_expires_at > CURRENT_TIMESTAMP
+                  AND verification_attempts < ?
+                RETURNING id
+            """)) {
+                consume.setString(1, SecurityUtil.hashToken(resetToken));
+                consume.setTimestamp(2, Timestamp.from(Instant.now().plusSeconds(600)));
+                consume.setString(3, email);
+                consume.setString(4, SecurityUtil.hashToken(code));
+                consume.setInt(5, MAX_OTP_ATTEMPTS);
+                matched = consume.executeQuery().next();
+            }
+
+            if (!matched) {
+                try (PreparedStatement fail = conn.prepareStatement("""
+                    UPDATE users
+                    SET verification_attempts = verification_attempts + 1,
+                        verification_code_hash = CASE WHEN verification_attempts + 1 >= ? THEN NULL ELSE verification_code_hash END
+                    WHERE email = ?
+                """)) {
+                    fail.setInt(1, MAX_OTP_ATTEMPTS);
+                    fail.setString(2, email);
+                    fail.executeUpdate();
+                }
+                throw new RequestException("Invalid code");
+            }
+        }
+        sendOk(socket, requestId, encode(resetToken));
+    }
+
+    private void handleResetPassword(WebSocket socket, String requestId, Frame frame) throws Exception {
+        frame.requireFields(6);
+        String email = frame.decodedEmail(3);
+        String resetToken = frame.decodedText(4, 256).trim();
+        String newPassword = frame.decodedText(5, SecurityUtil.MAX_PASSWORD_LENGTH);
+
+        String strengthErr = SecurityUtil.validatePasswordStrength(newPassword);
+        if (strengthErr != null) throw new RequestException(strengthErr);
+
+        String newHash = SecurityUtil.hashPassword(newPassword);
+        List<Long> revokedSessionIds = new ArrayList<>();
+        try (Connection conn = db.borrow()) {
+            conn.setAutoCommit(false);
+            try {
+                long userId = -1L;
+                try (PreparedStatement upd = conn.prepareStatement("""
+                    UPDATE users
+                    SET password_hash = ?,
+                        reset_token_hash = NULL,
+                        reset_token_expires_at = NULL
+                    WHERE email = ?
+                      AND reset_token_hash = ?
+                      AND reset_token_expires_at > CURRENT_TIMESTAMP
+                    RETURNING id
+                """)) {
+                    upd.setString(1, newHash);
+                    upd.setString(2, email);
+                    upd.setString(3, SecurityUtil.hashToken(resetToken));
+                    ResultSet rs = upd.executeQuery();
+                    if (rs.next()) userId = rs.getLong(1);
+                }
+
+                if (userId <= 0) {
+                    conn.rollback();
+                    throw new RequestException("Reset session expired. Please request a new code.");
+                }
+
+                // Invalidate all active sessions after password reset
+                try (PreparedStatement rev = conn.prepareStatement(
+                    "UPDATE user_sessions SET revoked = TRUE WHERE user_id = ? AND revoked = FALSE RETURNING id")) {
+                    rev.setLong(1, userId);
+                    ResultSet rs = rev.executeQuery();
+                    while (rs.next()) revokedSessionIds.add(rs.getLong(1));
+                }
+                conn.commit();
+            } catch (Exception ex) {
+                conn.rollback();
+                throw ex;
+            } finally {
+                conn.setAutoCommit(true);
+            }
+        }
+        revokedSessionIds.forEach(chat::notifySessionRevoked);
+        sendOk(socket, requestId, "OK");
     }
 
     private void handleLogout(WebSocket socket, String requestId, Frame frame) throws Exception {

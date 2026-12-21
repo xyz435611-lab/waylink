@@ -19,7 +19,8 @@ public final class LoginView extends StackPane {
     public LoginView(Consumer<Models.UserProfile> onLoginSuccess,
                      Consumer<Models.UserProfile> onNeedsVerification,
                      Runnable onBackToWelcome,
-                     Runnable onGoToSignUp) {
+                     Runnable onGoToSignUp,
+                     Consumer<String> onForgotPassword) {
         getStyleClass().add("login-bg");
         if (!UITheme.isDark()) getStyleClass().add("light-auth");
 
@@ -116,7 +117,18 @@ public final class LoginView extends StackPane {
         HBox footerRow = new HBox(12, backBtn, signUpLink);
         footerRow.setAlignment(Pos.CENTER);
 
-        VBox form = new VBox(8, emailLabel, emailField, passLabel, passwordWrap, errorLabel);
+        Button forgotBtn = new Button("Forgot Password?");
+        forgotBtn.getStyleClass().add("link-btn");
+        forgotBtn.setStyle("-fx-font-size: 12.5px; -fx-padding: 2 0 2 0; -fx-text-fill: " + (UITheme.isDark() ? "#27E85A;" : "#6415D5;"));
+        forgotBtn.setOnAction(e -> {
+            if (onForgotPassword != null) {
+                onForgotPassword.accept(emailField.getText() == null ? "" : emailField.getText().trim());
+            }
+        });
+        HBox forgotRow = new HBox(forgotBtn);
+        forgotRow.setAlignment(Pos.CENTER_RIGHT);
+
+        VBox form = new VBox(8, emailLabel, emailField, passLabel, passwordWrap, forgotRow, errorLabel);
         form.setAlignment(Pos.CENTER_LEFT);
         VBox.setMargin(passLabel, new Insets(6, 0, 0, 0));
 
