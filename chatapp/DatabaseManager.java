@@ -53,6 +53,7 @@ public class DatabaseManager {
                 st.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS verified BOOLEAN DEFAULT FALSE");
                 st.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS verification_code_hash VARCHAR(128)");
                 st.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS verification_expires_at TIMESTAMP");
+                st.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS verification_attempts INT DEFAULT 0");
 
                 // Remove any old seeded demo accounts so only real users exist
                 st.execute("""
@@ -86,6 +87,7 @@ public class DatabaseManager {
                 st.execute("ALTER TABLE messages ADD COLUMN IF NOT EXISTS media_name VARCHAR(255) DEFAULT ''");
                 st.execute("ALTER TABLE messages ADD COLUMN IF NOT EXISTS media_size VARCHAR(50) DEFAULT ''");
                 st.execute("ALTER TABLE messages ADD COLUMN IF NOT EXISTS media_path TEXT DEFAULT ''");
+                st.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS verification_attempts INT DEFAULT 0");
                 st.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS session_ttl_days INT DEFAULT 30");
                 st.execute("""
                     CREATE TABLE IF NOT EXISTS user_sessions (
@@ -208,7 +210,7 @@ public class DatabaseManager {
                 }
             }
             try (PreparedStatement ps = conn.prepareStatement(
-                "UPDATE users SET verification_code_hash = ?, verification_expires_at = ? WHERE email = ?")) {
+                "UPDATE users SET verification_code_hash = ?, verification_expires_at = ?, verification_attempts = 0 WHERE email = ?")) {
                 ps.setString(1, codeHash);
                 ps.setTimestamp(2, expiresAt);
                 ps.setString(3, normEmail);
@@ -219,31 +221,37 @@ public class DatabaseManager {
     }
 
     public static boolean verifyEmailCode(String email, String code) throws SQLException {
-        if (!dbAvailable) return false;
+        if (!dbAvailable || email == null || code == null) return false;
         String normEmail = email.trim().toLowerCase();
         String codeHash = SecurityUtil.hashToken(code.trim());
-        try (Connection conn = getConnection();
-             PreparedStatement ps = conn.prepareStatement(
-                 "SELECT verification_code_hash, verification_expires_at FROM users WHERE email = ?")) {
-            ps.setString(1, normEmail);
-            ResultSet rs = ps.executeQuery();
-            if (!rs.next()) return false;
-            String expectedHash = rs.getString("verification_code_hash");
-            Timestamp expires = rs.getTimestamp("verification_expires_at");
-            if (expectedHash == null || expires == null || expires.toInstant().isBefore(Instant.now())) {
-                return false;
-            }
-            if (!java.security.MessageDigest.isEqual(
-                    expectedHash.getBytes(java.nio.charset.StandardCharsets.UTF_8),
-                    codeHash.getBytes(java.nio.charset.StandardCharsets.UTF_8))) {
-                return false;
-            }
-            try (PreparedStatement upd = conn.prepareStatement(
-                "UPDATE users SET verified = TRUE, verification_code_hash = NULL, verification_expires_at = NULL WHERE email = ?")) {
+        try (Connection conn = getConnection()) {
+            try (PreparedStatement upd = conn.prepareStatement("""
+                UPDATE users
+                SET verified = TRUE,
+                    verification_code_hash = NULL,
+                    verification_expires_at = NULL,
+                    verification_attempts = 0
+                WHERE email = ?
+                  AND verification_code_hash = ?
+                  AND verification_expires_at > CURRENT_TIMESTAMP
+                  AND COALESCE(verification_attempts, 0) < 5
+            """)) {
                 upd.setString(1, normEmail);
-                upd.executeUpdate();
+                upd.setString(2, codeHash);
+                if (upd.executeUpdate() == 1) {
+                    return true;
+                }
             }
-            return true;
+            try (PreparedStatement fail = conn.prepareStatement("""
+                UPDATE users
+                SET verification_attempts = COALESCE(verification_attempts, 0) + 1,
+                    verification_code_hash = CASE WHEN COALESCE(verification_attempts, 0) + 1 >= 5 THEN NULL ELSE verification_code_hash END
+                WHERE email = ? AND verification_code_hash IS NOT NULL
+            """)) {
+                fail.setString(1, normEmail);
+                fail.executeUpdate();
+            }
+            return false;
         }
     }
 
@@ -257,11 +265,18 @@ public class DatabaseManager {
             ps.setString(1, normEmail);
             ResultSet rs = ps.executeQuery();
             if (!rs.next()) {
-                throw new IllegalArgumentException("No account found for that email. Please Sign Up first.");
+                throw new IllegalArgumentException("Incorrect email or password.");
             }
             String storedHash = rs.getString("password_hash");
             if (!SecurityUtil.verifyPassword(password, storedHash)) {
                 throw new IllegalArgumentException("Incorrect email or password.");
+            }
+            if (SecurityUtil.needsRehash(storedHash)) {
+                try (PreparedStatement rehash = conn.prepareStatement("UPDATE users SET password_hash = ? WHERE email = ?")) {
+                    rehash.setString(1, SecurityUtil.hashPassword(password));
+                    rehash.setString(2, normEmail);
+                    rehash.executeUpdate();
+                }
             }
             return mapUser(rs);
         } catch (SQLException e) {

@@ -67,10 +67,12 @@ public final class WaylinkSocketServer extends WebSocketServer {
         String[] parts = message.split("\\|", 8);
         String cmd = parts[0];
 
-        if ("AUTH".equals(cmd) && parts.length >= 2) {
+        if ("AUTH".equals(cmd) && parts.length >= 3 && !parts[2].isBlank()) {
             if (emailBySocket.containsKey(conn)) return;
             String email = parts[1].trim().toLowerCase();
             if (email.isEmpty() || !email.contains("@")) return;
+            JwtUtil.Claims claims = JwtUtil.decodeUnverified(parts[2].trim());
+            if (claims == null || claims.isExpired(System.currentTimeMillis() / 1000L)) return;
             WebSocket existing = onlineByEmail.get(email);
             if (existing != null && existing.isOpen() && existing != conn) {
                 return;
@@ -130,6 +132,7 @@ public final class WaylinkSocketServer extends WebSocketServer {
 
     @Override
     public void onError(WebSocket conn, Exception ex) {
+        System.err.println("[waylink-ws] Socket error: " + (ex != null ? ex.getClass().getSimpleName() : "unknown"));
     }
 
     @Override

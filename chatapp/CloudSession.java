@@ -20,6 +20,8 @@ public class CloudSession {
     public record SessionsListResult(int ttlDays, List<Models.DeviceSession> sessions) {}
 
     private static WaylinkSocketClient client;
+    private static volatile String activeEmail = "";
+    private static volatile String activeJwt = "";
 
     public static synchronized WaylinkSocketClient ensureConnected() throws Exception {
         if (client != null && client.isOpen()) {
@@ -37,7 +39,16 @@ public class CloudSession {
         if (!ok || !client.isOpen()) {
             throw new IllegalStateException("Could not connect to Waylink cloud server. Please try again.");
         }
+        if (!activeEmail.isBlank() && !activeJwt.isBlank()) {
+            client.authenticateSession(activeEmail, activeJwt);
+            try { Thread.sleep(40); } catch (InterruptedException ignored) { Thread.currentThread().interrupt(); }
+        }
         return client;
+    }
+
+    private static void setActiveAuth(String email, String jwt) {
+        activeEmail = email == null ? "" : email.trim().toLowerCase();
+        activeJwt = jwt == null ? "" : jwt.trim();
     }
 
     public static WaylinkSocketClient getClient() {
@@ -72,7 +83,8 @@ public class CloudSession {
             long expiresAtMs = parseLongSafe(f[5], System.currentTimeMillis() + 30L * 86400_000L);
             int ttlDays = (int) parseLongSafe(f[6], 30L);
             SessionStore.saveSession(user, jwt, refresh, expiresAtMs, ttlDays);
-            c.setAccessJwt(jwt);
+            setActiveAuth(user.email, jwt);
+            c.authenticateSession(user.email, jwt);
         } else if (f.length == 3 && !needsCode) {
             // Backward compatibility fallback during rolling server deploy
             user = parseUserProfile(f[2]);
@@ -115,7 +127,8 @@ public class CloudSession {
             int ttlDays = (int) parseLongSafe(f[4], s.ttlDays());
             Models.UserProfile user = parseUserProfile(f[5]);
             SessionStore.saveSession(user, newJwt, newRefresh, expiresAtMs, ttlDays);
-            c.setAccessJwt(newJwt);
+            setActiveAuth(user.email, newJwt);
+            c.authenticateSession(user.email, newJwt);
             return user;
         } catch (IllegalArgumentException e) {
             if (e.getMessage() != null && e.getMessage().contains("SESSION_EXPIRED")) {
@@ -147,7 +160,8 @@ public class CloudSession {
             String newRefresh = dec(f[1]);
             long expMs = parseLongSafe(f[2], s.sessionExpiresAtMs());
             SessionStore.updateTokens(email, newJwt, newRefresh, expMs);
-            c.setAccessJwt(newJwt);
+            setActiveAuth(email, newJwt);
+            c.authenticateSession(email, newJwt);
             return true;
         } catch (IllegalArgumentException e) {
             if (e.getMessage() != null && e.getMessage().contains("SESSION_EXPIRED")) {
@@ -257,6 +271,7 @@ public class CloudSession {
 
     /** Detaches active auto-login without revoking saved tokens so user can switch/add accounts on WelcomeView. */
     public static void switchAccount() {
+        setActiveAuth("", "");
         SessionStore.clearActiveOnly();
     }
 
@@ -264,6 +279,9 @@ public class CloudSession {
     public static void logout(String email) {
         SessionStore.SavedSession s = SessionStore.getSavedAccount(email);
         String tokenOrEmail = (s != null && !s.accessJwt().isBlank()) ? s.accessJwt() : (email == null ? "" : email);
+        if (email != null && email.trim().equalsIgnoreCase(activeEmail)) {
+            setActiveAuth("", "");
+        }
         SessionStore.removeAccount(email);
         new Thread(() -> {
             try { ensureConnected().callRpc("LOGOUT", enc(tokenOrEmail)); } catch (Exception ignored) {}
@@ -303,7 +321,8 @@ public class CloudSession {
             int ttlDays = (int) parseLongSafe(f[5], 30L);
             Models.UserProfile user = parseUserProfile(f[6]);
             SessionStore.saveSession(user, jwt, refresh, expiresAtMs, ttlDays);
-            c.setAccessJwt(jwt);
+            setActiveAuth(user.email, jwt);
+            c.authenticateSession(user.email, jwt);
         }
         return ok;
     }

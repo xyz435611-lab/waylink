@@ -4,14 +4,31 @@ import jakarta.mail.*;
 import jakarta.mail.internet.InternetAddress;
 import jakarta.mail.internet.MimeMessage;
 
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
+import java.io.InputStream;
+import java.net.InetAddress;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.Arrays;
+import java.util.HashSet;
+import java.util.HexFormat;
 import java.util.Properties;
+import java.util.Set;
 
 public class EmailService {
+
+    private static final int MAX_WEBHOOK_RESPONSE_BYTES = 8192;
+    private static final Set<String> DEFAULT_WEBHOOK_HOSTS = Set.of(
+        "script.google.com",
+        "script.googleusercontent.com",
+        "api.resend.com",
+        "api.sendgrid.com"
+    );
 
     public static boolean isConfigured() {
         String webhook = getWebhookUrl();
@@ -36,8 +53,25 @@ public class EmailService {
         return (v != null && !v.isBlank()) ? v : System.getenv("WAYLINK_SMTP_PASS");
     }
 
+    public static String validateSingleRecipient(String recipientEmail) throws Exception {
+        if (recipientEmail == null) {
+            throw new IllegalArgumentException("Recipient email is required.");
+        }
+        if (recipientEmail.indexOf('\r') >= 0 || recipientEmail.indexOf('\n') >= 0) {
+            throw new IllegalArgumentException("Invalid recipient email.");
+        }
+        String trimmed = recipientEmail.trim();
+        if (trimmed.isEmpty() || trimmed.length() > 254) {
+            throw new IllegalArgumentException("Invalid recipient email.");
+        }
+        InternetAddress addr = new InternetAddress(trimmed, true);
+        addr.validate();
+        return addr.getAddress();
+    }
+
     public static void sendVerificationEmail(String recipientEmail, String username, String code) throws Exception {
-        String subject = "Waylink Verification Code: " + code;
+        String validRecipient = validateSingleRecipient(recipientEmail);
+        String subject = "Verify your Waylink account";
         String html = """
             <div style="font-family:Segoe UI,Arial,sans-serif;background:#121318;color:#F5F5F7;padding:28px;border-radius:12px;max-width:480px;">
               <h2 style="margin:0 0 8px 0;">way<span style="color:#27E85A;">link</span></h2>
@@ -54,11 +88,11 @@ public class EmailService {
         // 1. Prefer HTTPS Webhook (works on Render/Koyeb/Fly.io where SMTP ports are blocked)
         String webhook = getWebhookUrl();
         if (webhook != null && !webhook.isBlank()) {
-            sendViaWebhook(webhook.trim(), recipientEmail, subject, html);
+            sendViaWebhook(webhook.trim(), validRecipient, subject, html);
             return;
         }
 
-        // 2. Fallback to Gmail SMTP (with 10s timeouts so it never hangs)
+        // 2. Fallback to Gmail SMTP (with strict certificate/hostname verification & 10s timeouts)
         String smtpUser = getSmtpUser();
         String smtpPass = getSmtpPass();
         if (smtpUser == null || smtpUser.isBlank() || smtpPass == null || smtpPass.isBlank()) {
@@ -74,7 +108,7 @@ public class EmailService {
         props.put("mail.smtp.host", "smtp.gmail.com");
         props.put("mail.smtp.port", "587");
         props.put("mail.smtp.ssl.protocols", "TLSv1.2 TLSv1.3");
-        props.put("mail.smtp.ssl.trust", "smtp.gmail.com");
+        props.put("mail.smtp.ssl.checkserveridentity", "true");
         props.put("mail.smtp.connectiontimeout", "10000");
         props.put("mail.smtp.timeout", "10000");
         props.put("mail.smtp.writetimeout", "10000");
@@ -88,17 +122,57 @@ public class EmailService {
 
         Message message = new MimeMessage(session);
         message.setFrom(new InternetAddress(smtpUser, "Waylink Security"));
-        message.setRecipients(Message.RecipientType.TO, InternetAddress.parse(recipientEmail));
+        message.setRecipient(Message.RecipientType.TO, new InternetAddress(validRecipient, true));
         message.setSubject(subject);
         message.setContent(html, "text/html; charset=utf-8");
         Transport.send(message);
     }
 
-    private static void sendViaWebhook(String webhookUrl, String to, String subject, String html) throws Exception {
+    static URI validateWebhookUri(String webhookUrl) throws Exception {
         URI uri = URI.create(webhookUrl);
         if (!"https".equalsIgnoreCase(uri.getScheme())) {
             throw new SecurityException("Email webhook URL must use HTTPS.");
         }
+        if (uri.getUserInfo() != null || uri.getFragment() != null) {
+            throw new SecurityException("Email webhook URL must not contain user-info or fragments.");
+        }
+        int port = uri.getPort();
+        if (port != -1 && port != 443) {
+            throw new SecurityException("Email webhook URL must use standard HTTPS port.");
+        }
+        String host = uri.getHost();
+        if (host == null || host.isBlank()) {
+            throw new SecurityException("Email webhook URL missing host.");
+        }
+        String lowerHost = host.toLowerCase();
+        if ("localhost".equals(lowerHost) || lowerHost.endsWith(".local") || lowerHost.endsWith(".internal")) {
+            throw new SecurityException("Local/internal webhook hosts are rejected.");
+        }
+        if (lowerHost.matches("^\\d+\\.\\d+\\.\\d+\\.\\d+$") || lowerHost.contains(":")) {
+            throw new SecurityException("IP literal webhook hosts are rejected.");
+        }
+        Set<String> allowedHosts = new HashSet<>(DEFAULT_WEBHOOK_HOSTS);
+        String customAllow = System.getenv("WAYLINK_EMAIL_WEBHOOK_ALLOWLIST");
+        if (customAllow != null && !customAllow.isBlank()) {
+            Arrays.stream(customAllow.split(","))
+                .map(String::trim)
+                .map(String::toLowerCase)
+                .filter(s -> !s.isEmpty())
+                .forEach(allowedHosts::add);
+        }
+        if (!allowedHosts.contains(lowerHost)) {
+            throw new SecurityException("Email webhook host is not in the approved allowlist: " + lowerHost);
+        }
+        InetAddress resolved = InetAddress.getByName(lowerHost);
+        if (resolved.isAnyLocalAddress() || resolved.isLoopbackAddress()
+            || resolved.isLinkLocalAddress() || resolved.isSiteLocalAddress()) {
+            throw new SecurityException("Webhook host resolved to non-public address.");
+        }
+        return uri;
+    }
+
+    private static void sendViaWebhook(String webhookUrl, String to, String subject, String html) throws Exception {
+        URI uri = validateWebhookUri(webhookUrl);
         String json = "{"
             + "\"to\":\"" + escapeJson(to) + "\","
             + "\"subject\":\"" + escapeJson(subject) + "\","
@@ -110,19 +184,66 @@ public class EmailService {
             .connectTimeout(Duration.ofSeconds(15))
             .build();
 
-        HttpRequest req = HttpRequest.newBuilder()
+        String bearer = System.getenv("WAYLINK_EMAIL_WEBHOOK_TOKEN");
+        String hmacSecret = System.getenv("WAYLINK_EMAIL_WEBHOOK_SECRET");
+        String timestamp = String.valueOf(System.currentTimeMillis() / 1000L);
+
+        HttpRequest.Builder reqBuilder = HttpRequest.newBuilder()
             .uri(uri)
             .timeout(Duration.ofSeconds(20))
             .header("Content-Type", "application/json")
-            .POST(HttpRequest.BodyPublishers.ofString(json))
-            .build();
+            .POST(HttpRequest.BodyPublishers.ofString(json));
 
-        HttpResponse<String> resp = http.send(req, HttpResponse.BodyHandlers.ofString());
-        if (resp.statusCode() < 200 || resp.statusCode() >= 400) {
-            throw new IllegalStateException(
-                "Email webhook failed (HTTP " + resp.statusCode() + ")"
-            );
+        if (bearer != null && !bearer.isBlank()) {
+            reqBuilder.header("Authorization", "Bearer " + bearer.trim());
         }
+        if (hmacSecret != null && !hmacSecret.isBlank()) {
+            String sig = hmacHex(hmacSecret.trim(), timestamp + "." + json);
+            reqBuilder.header("X-Waylink-Timestamp", timestamp);
+            reqBuilder.header("X-Waylink-Signature", sig);
+        }
+
+        HttpRequest req = reqBuilder.build();
+        Exception lastErr = null;
+        for (int attempt = 0; attempt < 2; attempt++) {
+            try {
+                HttpResponse<InputStream> resp = http.send(req, HttpResponse.BodyHandlers.ofInputStream());
+                try (InputStream body = resp.body()) {
+                    if (body != null) {
+                        byte[] buf = new byte[1024];
+                        int total = 0;
+                        while (total < MAX_WEBHOOK_RESPONSE_BYTES) {
+                            int r = body.read(buf, 0, Math.min(buf.length, MAX_WEBHOOK_RESPONSE_BYTES - total));
+                            if (r <= 0) break;
+                            total += r;
+                        }
+                    }
+                }
+                int code = resp.statusCode();
+                if (code >= 200 && code < 300) {
+                    return;
+                }
+                lastErr = new IllegalStateException("Email webhook failed (HTTP " + code + ")");
+                if (code < 500) {
+                    throw lastErr;
+                }
+            } catch (Exception ex) {
+                lastErr = ex;
+                if (ex instanceof SecurityException || ex instanceof IllegalStateException) {
+                    throw ex;
+                }
+            }
+            if (attempt == 0) {
+                Thread.sleep(500);
+            }
+        }
+        throw lastErr != null ? lastErr : new IllegalStateException("Email webhook delivery failed");
+    }
+
+    private static String hmacHex(String secret, String payload) throws Exception {
+        Mac mac = Mac.getInstance("HmacSHA256");
+        mac.init(new SecretKeySpec(secret.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
+        return HexFormat.of().formatHex(mac.doFinal(payload.getBytes(StandardCharsets.UTF_8)));
     }
 
     private static String escapeHtml(String s) {
