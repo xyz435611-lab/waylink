@@ -208,20 +208,31 @@ public class EmailService {
         for (int attempt = 0; attempt < 2; attempt++) {
             try {
                 HttpResponse<InputStream> resp = http.send(req, HttpResponse.BodyHandlers.ofInputStream());
-                try (InputStream body = resp.body()) {
-                    if (body != null) {
-                        byte[] buf = new byte[1024];
-                        int total = 0;
-                        while (total < MAX_WEBHOOK_RESPONSE_BYTES) {
-                            int r = body.read(buf, 0, Math.min(buf.length, MAX_WEBHOOK_RESPONSE_BYTES - total));
-                            if (r <= 0) break;
-                            total += r;
-                        }
-                    }
-                }
+                drainBounded(resp.body());
                 int code = resp.statusCode();
                 if (code >= 200 && code < 300) {
                     return;
+                }
+                // Google Apps Script Web Apps execute doPost() and reply 302 to script.googleusercontent.com/macros/echo
+                if (code == 302 && "script.google.com".equalsIgnoreCase(uri.getHost())) {
+                    String location = resp.headers().firstValue("location").orElse("");
+                    if (!location.isBlank()) {
+                        URI echoUri = validateWebhookUri(location);
+                        if ("script.googleusercontent.com".equalsIgnoreCase(echoUri.getHost())) {
+                            HttpRequest echoReq = HttpRequest.newBuilder()
+                                .uri(echoUri)
+                                .timeout(Duration.ofSeconds(15))
+                                .GET()
+                                .build();
+                            HttpResponse<InputStream> echoResp = http.send(echoReq, HttpResponse.BodyHandlers.ofInputStream());
+                            drainBounded(echoResp.body());
+                            int echoCode = echoResp.statusCode();
+                            if (echoCode >= 200 && echoCode < 300) {
+                                return;
+                            }
+                            throw new IllegalStateException("Email webhook echo failed (HTTP " + echoCode + ")");
+                        }
+                    }
                 }
                 lastErr = new IllegalStateException("Email webhook failed (HTTP " + code + ")");
                 if (code < 500) {
@@ -238,6 +249,19 @@ public class EmailService {
             }
         }
         throw lastErr != null ? lastErr : new IllegalStateException("Email webhook delivery failed");
+    }
+
+    private static void drainBounded(InputStream body) throws Exception {
+        if (body == null) return;
+        try (InputStream in = body) {
+            byte[] buf = new byte[1024];
+            int total = 0;
+            while (total < MAX_WEBHOOK_RESPONSE_BYTES) {
+                int r = in.read(buf, 0, Math.min(buf.length, MAX_WEBHOOK_RESPONSE_BYTES - total));
+                if (r <= 0) break;
+                total += r;
+            }
+        }
     }
 
     private static String hmacHex(String secret, String payload) throws Exception {

@@ -82,7 +82,7 @@ final class RpcHandler {
         if (deviceId.isEmpty()) deviceId = "DEVICE-" + UUID.randomUUID();
 
         String clientIp = extractIp(socket);
-        if (!authLimiter.allow("login-ip:" + clientIp, 12, 300_000L)
+        if (!authLimiter.allow("login-ip:" + clientIp, 60, 300_000L)
             || !authLimiter.allow("login-acct:" + email, 10, 300_000L)) {
             throw new RequestException("Too many login attempts. Please wait a few minutes.");
         }
@@ -106,7 +106,6 @@ final class RpcHandler {
             int ttlDays = Math.max(1, rs.getInt("session_ttl_days") > 0 ? rs.getInt("session_ttl_days") : 30);
             boolean verified = rs.getBoolean("verified");
             boolean twoFactor = rs.getBoolean("two_factor_enabled");
-            String username = rs.getString("username");
             String userPayload = serializeUser(rs, true);
 
             boolean needsCode = !verified || twoFactor;
@@ -118,15 +117,7 @@ final class RpcHandler {
             }
 
             if (needsCode) {
-                String otpCode = SecurityUtil.generateVerificationCode();
-                try (PreparedStatement upd = conn.prepareStatement(
-                    "UPDATE users SET verification_code_hash = ?, verification_expires_at = ?, verification_attempts = 0 WHERE id = ?")) {
-                    upd.setString(1, SecurityUtil.hashToken(otpCode));
-                    upd.setTimestamp(2, Timestamp.from(Instant.now().plusSeconds(600)));
-                    upd.setLong(3, userId);
-                    upd.executeUpdate();
-                }
-                EmailService.sendVerificationEmail(email, username, otpCode);
+                // VerifyEmailView triggers RESEND when the user clicks "Verify" so no duplicate email is sent here.
                 sendOk(socket, requestId, "true|" + userPayload);
             } else {
                 String issuedTokens = chat.issueOrUpdateSession(socket, conn, userId, email, ttlDays, deviceId, deviceName);
@@ -137,7 +128,7 @@ final class RpcHandler {
 
     private void handleRegister(WebSocket socket, String requestId, Frame frame) throws Exception {
         frame.requireFields(9);
-        if (!authLimiter.allow("reg-ip:" + extractIp(socket), 6, 600_000L)) {
+        if (!authLimiter.allow("reg-ip:" + extractIp(socket), 30, 600_000L)) {
             throw new RequestException("Too many registration attempts. Please try again later.");
         }
 
@@ -151,11 +142,14 @@ final class RpcHandler {
         String avatarB64 = frame.size() > 9 ? frame.raw(9) : "";
 
         if (avatarB64.length() > MAX_AVATAR_B64_CHARS) throw new RequestException("Avatar exceeds size limit.");
-        if (!email.contains("@") || email.length() < 5 || SecurityUtil.validatePasswordStrength(password) != null) {
-            throw new RequestException("Username or Password invalid");
+        if (!email.contains("@") || email.length() < 5) {
+            throw new RequestException("Please enter a valid email address.");
+        }
+        String strengthErr = SecurityUtil.validatePasswordStrength(password);
+        if (strengthErr != null) {
+            throw new RequestException(strengthErr);
         }
 
-        String otpCode = SecurityUtil.generateVerificationCode();
         String firstName = username.replace("@", "");
         if (!firstName.isEmpty()) firstName = Character.toUpperCase(firstName.charAt(0)) + firstName.substring(1);
 
@@ -168,7 +162,7 @@ final class RpcHandler {
                     check.setString(2, username);
                     if (check.executeQuery().next()) {
                         conn.rollback();
-                        throw new RequestException("Username or Password invalid");
+                        throw new RequestException("An account with this email or username already exists.");
                     }
                 }
                 try (PreparedStatement clean = conn.prepareStatement(
@@ -178,8 +172,8 @@ final class RpcHandler {
                     clean.executeUpdate();
                 }
                 try (PreparedStatement ins = conn.prepareStatement("""
-                    INSERT INTO users (email, password_hash, first_name, last_name, phone, username, country, bio, avatar_b64, avatar_color, verified, two_factor_enabled, hide_phone, verification_code_hash, verification_expires_at, verification_attempts)
-                    VALUES (?, ?, ?, '', ?, ?, ?, ?, ?, '#6415D5', FALSE, TRUE, FALSE, ?, ?, 0)
+                    INSERT INTO users (email, password_hash, first_name, last_name, phone, username, country, bio, avatar_b64, avatar_color, verified, two_factor_enabled, hide_phone, verification_attempts)
+                    VALUES (?, ?, ?, '', ?, ?, ?, ?, ?, '#6415D5', FALSE, TRUE, FALSE, 0)
                 """)) {
                     ins.setString(1, email);
                     ins.setString(2, SecurityUtil.hashPassword(password));
@@ -189,8 +183,6 @@ final class RpcHandler {
                     ins.setString(6, country);
                     ins.setString(7, bio);
                     ins.setString(8, avatarB64);
-                    ins.setString(9, SecurityUtil.hashToken(otpCode));
-                    ins.setTimestamp(10, Timestamp.from(Instant.now().plusSeconds(600)));
                     ins.executeUpdate();
                 }
                 conn.commit();
@@ -202,7 +194,7 @@ final class RpcHandler {
             }
         }
 
-        EmailService.sendVerificationEmail(email, username, otpCode);
+        // VerifyEmailView triggers RESEND when the user clicks "Verify" so no duplicate email is sent here.
         try (Connection conn = db.borrow(); PreparedStatement ps = conn.prepareStatement("SELECT * FROM users WHERE email = ?")) {
             ps.setString(1, email);
             ResultSet rs = ps.executeQuery();
@@ -218,7 +210,7 @@ final class RpcHandler {
         String deviceName = frame.size() > 6 ? frame.decodedText(6, 255).trim() : "Desktop";
         if (deviceId.isEmpty()) deviceId = "DEVICE-" + UUID.randomUUID();
 
-        if (!otpLimiter.allow("otp-ip:" + extractIp(socket), 10, 600_000L)
+        if (!otpLimiter.allow("otp-ip:" + extractIp(socket), 60, 600_000L)
             || !otpLimiter.allow("otp-acct:" + email, 8, 600_000L)) {
             throw new RequestException("Too many verification attempts. Please request a new code.");
         }
@@ -348,8 +340,8 @@ final class RpcHandler {
     private void handleResend(WebSocket socket, String requestId, Frame frame) throws Exception {
         frame.requireFields(4);
         String email = frame.decodedEmail(3);
-        if (!resendLimiter.allow("resend-acct:" + email, 1, 60_000L)
-            || !resendLimiter.allow("resend-ip:" + extractIp(socket), 5, 3_600_000L)) {
+        if (!resendLimiter.allow("resend-acct:" + email, 1, 45_000L)
+            || !resendLimiter.allow("resend-ip:" + extractIp(socket), 40, 3_600_000L)) {
             throw new RequestException("Please wait before requesting another code.");
         }
 

@@ -56,7 +56,7 @@ public final class WaylinkCloudServer extends WebSocketServer {
             socket.close(1009, "Message too large");
             return;
         }
-        if (!frameLimiter.allow("ws:" + extractIp(socket), 150, 10_000L)) return;
+        if (!frameLimiter.allow("ws:" + extractIp(socket), 600, 10_000L)) return;
 
         Frame frame = Frame.parse(rawMessage);
         if (!allowsLargeFrame(frame) && rawMessage.length() > MAX_TEXT_FRAME_CHARS) {

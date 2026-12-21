@@ -84,10 +84,14 @@ public final class LoginView extends StackPane {
                         }
                     });
                 } catch (Exception ex) {
+                    Throwable cause = ex.getCause() != null ? ex.getCause() : ex;
+                    String msg = (cause.getMessage() != null && !cause.getMessage().isBlank())
+                        ? cause.getMessage()
+                        : "Unable to sign in. Please try again.";
                     Platform.runLater(() -> {
                         loginBtn.setDisable(false);
                         loginBtn.setText("Sign In");
-                        errorLabel.setText("Username or Password invalid");
+                        errorLabel.setText(msg);
                         errorLabel.setVisible(true);
                         errorLabel.setManaged(true);
                     });

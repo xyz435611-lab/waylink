@@ -194,9 +194,12 @@ public final class VerifyEmailView extends StackPane {
                         statusLbl.setManaged(true);
                     });
                 } catch (Exception ex) {
+                    Throwable cause = ex.getCause() != null ? ex.getCause() : ex;
+                    String msg = (cause.getMessage() != null && !cause.getMessage().isBlank())
+                        ? cause.getMessage() : "Could not send verification code.";
                     Platform.runLater(() -> {
                         resendBtn.setDisable(false);
-                        statusLbl.setText(ex.getMessage());
+                        statusLbl.setText(msg);
                         statusLbl.setStyle("-fx-text-fill: #FF453A; -fx-font-size: 12px;");
                         statusLbl.setVisible(true);
                         statusLbl.setManaged(true);
@@ -235,10 +238,13 @@ public final class VerifyEmailView extends StackPane {
                         codeBoxes[0].requestFocus();
                     });
                 } catch (Exception ex) {
+                    Throwable cause = ex.getCause() != null ? ex.getCause() : ex;
+                    String msg = (cause.getMessage() != null && !cause.getMessage().isBlank())
+                        ? cause.getMessage() : "Could not send verification code.";
                     Platform.runLater(() -> {
                         sendVerifyBtn.setDisable(false);
                         sendVerifyBtn.setText("Verify");
-                        emailStatusLbl.setText(ex.getMessage());
+                        emailStatusLbl.setText(msg);
                         emailStatusLbl.setStyle("-fx-text-fill: #FF453A; -fx-font-size: 12px;");
                         emailStatusLbl.setVisible(true);
                         emailStatusLbl.setManaged(true);

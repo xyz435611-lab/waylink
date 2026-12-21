@@ -148,10 +148,14 @@ public final class SignUpView extends StackPane {
                     );
                     Platform.runLater(() -> onSignedUpNeedsVerify.accept(user));
                 } catch (Exception ex) {
+                    Throwable cause = ex.getCause() != null ? ex.getCause() : ex;
+                    String msg = (cause.getMessage() != null && !cause.getMessage().isBlank())
+                        ? cause.getMessage()
+                        : "Unable to create account. Please try again.";
                     Platform.runLater(() -> {
                         submitBtn.setDisable(false);
                         submitBtn.setText("Sign Up");
-                        showError(errorLbl, "Username or Password invalid");
+                        showError(errorLbl, msg);
                     });
                 }
             }).start();
