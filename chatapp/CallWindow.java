@@ -33,6 +33,8 @@ public final class CallWindow {
     private final String myEmail;
     private final String callId;
     private final boolean videoCall;
+    private final boolean incoming;
+    private final long startedAtMs = System.currentTimeMillis();
     private final WaylinkSocketClient socket;
     private final Runnable onClosed;
 
@@ -49,6 +51,8 @@ public final class CallWindow {
     private PauseTransition ringTimeout;
     private int elapsedSeconds = 0;
     private boolean accepted = false;
+    private boolean everConnected = false;
+    private String callOutcome = null;
     private boolean micMuted = false;
     private boolean cameraOff = false;
     private boolean speakerMuted = false;
@@ -76,6 +80,7 @@ public final class CallWindow {
         this.myEmail = myEmail;
         this.callId = callId;
         this.videoCall = videoCall;
+        this.incoming = incoming;
         this.socket = socket;
         this.onClosed = onClosed;
 
@@ -193,6 +198,7 @@ public final class CallWindow {
         Button declineBtn = circleControl(Icons.svg(Icons.CALL_END, 22, Color.WHITE),
             "#FF453A", "Decline Call");
         declineBtn.setOnAction(e -> {
+            callOutcome = "DECLINED";
             socket.sendRtcSignal(myEmail, peer.id, callId, "REJECT", "DECLINED");
             endCall(false);
         });
@@ -274,7 +280,9 @@ public final class CallWindow {
             }
             case "REJECT" -> {
                 cancelRingTimeout();
-                String reason = switch (payload == null ? "" : payload.trim().toUpperCase()) {
+                String code = payload == null ? "" : payload.trim().toUpperCase();
+                callOutcome = "DECLINED".equals(code) ? "DECLINED" : "MISSED";
+                String reason = switch (code) {
                     case "OFFLINE" -> peer.getFullName() + " is offline";
                     case "BUSY" -> peer.getFullName() + " is on another call";
                     case "UNAVAILABLE" -> "Unable to reach user";
@@ -320,6 +328,8 @@ public final class CallWindow {
                     if (closed) return;
                     statusLbl.setText(statusText);
                     if (connected) {
+                        everConnected = true;
+                        callOutcome = "ANSWERED";
                         startCallTimer();
                     }
                 });
@@ -356,6 +366,7 @@ public final class CallWindow {
         ringTimeout = new PauseTransition(Duration.seconds(45));
         ringTimeout.setOnFinished(e -> {
             if (!accepted && !closed) {
+                callOutcome = "MISSED";
                 socket.sendRtcSignal(myEmail, peer.id, callId, "END", "TIMEOUT");
                 showFinalAndClose("No answer");
             }
@@ -407,6 +418,15 @@ public final class CallWindow {
         if (notifyPeer && socket != null && socket.isOpen()) {
             socket.sendRtcSignal(myEmail, peer.id, callId, accepted ? "END" : "REJECT", "ENDED");
         }
+        String finalOutcome = callOutcome;
+        if (finalOutcome == null) {
+            if (everConnected || accepted) finalOutcome = "ANSWERED";
+            else finalOutcome = incoming ? "MISSED" : "CANCELLED";
+        }
+        CloudSession.logCall(
+            callId, peer.id, !incoming, videoCall ? "VIDEO" : "VOICE",
+            finalOutcome, startedAtMs, elapsedSeconds
+        );
         WebRtcCallEngine toClose = this.engine;
         this.engine = null;
         if (toClose != null) {

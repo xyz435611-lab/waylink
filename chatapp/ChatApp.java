@@ -253,6 +253,7 @@ public class ChatApp extends Application {
             () -> switchTab(MenuTab.PROFILE),
             this::handleSessionExpiredOrRevoked
         );
+        settingsView.setOnStartCall(this::startOutgoingCall);
 
         profileView = new ProfileView(
             currentUser,

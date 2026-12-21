@@ -67,6 +67,9 @@ final class RpcHandler {
                 case "ADD_GROUP_MEMBER"      -> handleAddGroupMember(socket, requestId, frame);
                 case "LEAVE_GROUP"           -> handleLeaveGroup(socket, requestId, frame);
                 case "LOAD_GROUPS"           -> handleLoadGroups(socket, requestId);
+                case "LOG_CALL"              -> handleLogCall(socket, requestId, frame);
+                case "LOAD_CALLS"            -> handleLoadCalls(socket, requestId, frame);
+                case "CLEAR_CALLS"           -> handleClearCalls(socket, requestId);
                 default                      -> sendError(socket, requestId, "Unsupported action");
             }
         } catch (Exception error) {
@@ -910,5 +913,124 @@ final class RpcHandler {
             }
         }
         sendOk(socket, requestId, rows.toString());
+    }
+
+    // ==================== CALL HISTORY ====================
+
+    private void handleLogCall(WebSocket socket, String requestId, Frame frame) throws Exception {
+        Principal actor = chat.requirePrincipal(socket);
+        frame.requireFields(9);
+        String callId = frame.decodedId(3, 64);
+        String peer = frame.decodedEmail(4);
+        boolean outgoing = frame.boolVal(5);
+        String callType = frame.decodedText(6, 16).trim().toUpperCase();
+        String outcome = frame.decodedText(7, 16).trim().toUpperCase();
+        long startedAt = frame.longVal(8, System.currentTimeMillis());
+        int durationSec = frame.size() > 9 ? (int) Math.max(0, Math.min(86_400, frame.longVal(9, 0))) : 0;
+
+        if (peer.isEmpty() || peer.equals(actor.email())) throw new RequestException("Invalid call peer");
+        if (!"VOICE".equals(callType) && !"VIDEO".equals(callType)) callType = "VOICE";
+        if (!Set.of("ANSWERED", "MISSED", "DECLINED", "CANCELLED").contains(outcome)) outcome = "CANCELLED";
+
+        String caller = outgoing ? actor.email() : peer;
+        String callee = outgoing ? peer : actor.email();
+
+        try (Connection conn = db.borrow(); PreparedStatement ps = conn.prepareStatement("""
+            INSERT INTO call_history (call_id, caller_email, callee_email, call_type, outcome, started_at, duration_sec)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT (call_id) DO UPDATE SET
+                outcome = CASE WHEN EXCLUDED.duration_sec >= call_history.duration_sec THEN EXCLUDED.outcome ELSE call_history.outcome END,
+                duration_sec = GREATEST(call_history.duration_sec, EXCLUDED.duration_sec)
+        """)) {
+            ps.setString(1, callId);
+            ps.setString(2, caller);
+            ps.setString(3, callee);
+            ps.setString(4, callType);
+            ps.setString(5, outcome);
+            ps.setLong(6, startedAt);
+            ps.setInt(7, durationSec);
+            ps.executeUpdate();
+        }
+        sendOk(socket, requestId, "OK");
+    }
+
+    private void handleLoadCalls(WebSocket socket, String requestId, Frame frame) throws Exception {
+        Principal actor = chat.requirePrincipal(socket);
+        String filterPeer = frame.size() > 3 ? frame.decodedEmail(3) : "";
+        StringBuilder rows = new StringBuilder();
+
+        String sql = filterPeer.isEmpty()
+            ? """
+                SELECT ch.call_id, ch.caller_email, ch.callee_email, ch.call_type, ch.outcome, ch.started_at, ch.duration_sec,
+                       u.first_name, u.last_name, u.username, u.avatar_color, u.avatar_b64
+                FROM call_history ch
+                LEFT JOIN users u ON LOWER(u.email) = CASE WHEN LOWER(ch.caller_email) = ? THEN LOWER(ch.callee_email) ELSE LOWER(ch.caller_email) END
+                WHERE LOWER(ch.caller_email) = ? OR LOWER(ch.callee_email) = ?
+                ORDER BY ch.started_at DESC
+                LIMIT 100
+              """
+            : """
+                SELECT ch.call_id, ch.caller_email, ch.callee_email, ch.call_type, ch.outcome, ch.started_at, ch.duration_sec,
+                       u.first_name, u.last_name, u.username, u.avatar_color, u.avatar_b64
+                FROM call_history ch
+                LEFT JOIN users u ON LOWER(u.email) = CASE WHEN LOWER(ch.caller_email) = ? THEN LOWER(ch.callee_email) ELSE LOWER(ch.caller_email) END
+                WHERE (LOWER(ch.caller_email) = ? AND LOWER(ch.callee_email) = ?)
+                   OR (LOWER(ch.caller_email) = ? AND LOWER(ch.callee_email) = ?)
+                ORDER BY ch.started_at DESC
+                LIMIT 100
+              """;
+
+        try (Connection conn = db.borrow(); PreparedStatement ps = conn.prepareStatement(sql)) {
+            if (filterPeer.isEmpty()) {
+                ps.setString(1, actor.email());
+                ps.setString(2, actor.email());
+                ps.setString(3, actor.email());
+            } else {
+                ps.setString(1, actor.email());
+                ps.setString(2, actor.email());
+                ps.setString(3, filterPeer);
+                ps.setString(4, filterPeer);
+                ps.setString(5, actor.email());
+            }
+            ResultSet rs = ps.executeQuery();
+            while (rs.next()) {
+                if (rows.length() > 0) rows.append(";");
+                String caller = rs.getString("caller_email").toLowerCase();
+                String callee = rs.getString("callee_email").toLowerCase();
+                boolean outgoing = caller.equals(actor.email());
+                String peerEmail = outgoing ? callee : caller;
+                String first = rs.getString("first_name");
+                String last = rs.getString("last_name");
+                String uname = rs.getString("username");
+                String fullName = ((first == null ? "" : first) + " " + (last == null ? "" : last)).trim();
+                if (fullName.isEmpty()) fullName = (uname != null && !uname.isBlank()) ? uname : peerEmail;
+                String color = rs.getString("avatar_color");
+                String avatar = rs.getString("avatar_b64");
+
+                rows.append(encode(rs.getString("call_id"))).append(",")
+                    .append(encode(peerEmail)).append(",")
+                    .append(encode(fullName)).append(",")
+                    .append(encode(uname == null ? "" : uname)).append(",")
+                    .append(encode(color == null ? "#6415D5" : color)).append(",")
+                    .append(outgoing).append(",")
+                    .append(encode(rs.getString("call_type"))).append(",")
+                    .append(encode(rs.getString("outcome"))).append(",")
+                    .append(rs.getLong("started_at")).append(",")
+                    .append(rs.getInt("duration_sec")).append(",")
+                    .append(avatar == null ? "" : avatar);
+            }
+        }
+        sendOk(socket, requestId, rows.toString());
+    }
+
+    private void handleClearCalls(WebSocket socket, String requestId) throws Exception {
+        Principal actor = chat.requirePrincipal(socket);
+        try (Connection conn = db.borrow(); PreparedStatement ps = conn.prepareStatement(
+            "DELETE FROM call_history WHERE LOWER(caller_email) = ? OR LOWER(callee_email) = ?")) {
+            ps.setString(1, actor.email());
+            ps.setString(2, actor.email());
+            ps.executeUpdate();
+        }
+        sendOk(socket, requestId, "OK");
     }
 }

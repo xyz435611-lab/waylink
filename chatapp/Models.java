@@ -27,6 +27,36 @@ public class Models {
         boolean currentDevice
     ) {}
 
+    public record CallRecord(
+        String callId,
+        String peerEmail,
+        String peerName,
+        String peerUsername,
+        String peerAvatarPath,
+        Color peerAvatarColor,
+        boolean outgoing,
+        String callType,
+        String outcome,
+        long startedAtEpochMs,
+        int durationSec
+    ) {
+        public String formatDuration() {
+            if (durationSec <= 0) return "";
+            int m = durationSec / 60;
+            int s = durationSec % 60;
+            return String.format("%d:%02d", m, s);
+        }
+
+        public String outcomeLabel() {
+            return switch (outcome == null ? "" : outcome.toUpperCase()) {
+                case "ANSWERED" -> outgoing ? "Outgoing" : "Incoming";
+                case "MISSED" -> outgoing ? "No answer" : "Missed";
+                case "DECLINED" -> outgoing ? "Declined" : "Declined";
+                default -> outgoing ? "Cancelled" : "Missed";
+            };
+        }
+    }
+
     private static final DateTimeFormatter FMT_12 = DateTimeFormatter.ofPattern("h:mm a");
     private static final DateTimeFormatter FMT_24 = DateTimeFormatter.ofPattern("HH:mm");
 

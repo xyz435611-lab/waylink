@@ -258,13 +258,15 @@ public final class ContactsView extends BorderPane {
 
         HBox mediaRow = navRow("Shared Media & Links", "");
         mediaRow.setOnMouseClicked(e -> onOpenSharedMedia.accept(c));
+        HBox callsRow = navRow("Call History", "");
+        callsRow.setOnMouseClicked(e -> rightPane.getChildren().setAll(buildContactCallHistoryView(c)));
         HBox notifRow = navRow("Notifications", c.notificationsEnabled ? "Enabled" : "Muted");
         notifRow.setOnMouseClicked(e -> {
             c.notificationsEnabled = !c.notificationsEnabled;
             rightPane.getChildren().setAll(buildInfoView(c));
         });
 
-        VBox prefsCard = new VBox(mediaRow, notifRow);
+        VBox prefsCard = new VBox(mediaRow, callsRow, notifRow);
         prefsCard.getStyleClass().add("card-group");
 
         Button blockBtn = new Button(c.blocked ? "Unblock User" : "Block User");
@@ -295,6 +297,95 @@ public final class ContactsView extends BorderPane {
 
         pane.setTop(header);
         pane.setCenter(scroll);
+        return pane;
+    }
+
+    private BorderPane buildContactCallHistoryView(Models.Contact c) {
+        BorderPane pane = new BorderPane();
+        pane.getStyleClass().add("grouped-bg");
+
+        Button backBtn = new Button("Back", Icons.svg(Icons.CHEVRON_LEFT, 18, Color.web("#27E85A")));
+        backBtn.getStyleClass().add("link-btn");
+        backBtn.setOnAction(e -> showContactInfo(c));
+
+        Label title = new Label("Call History");
+        title.getStyleClass().add("header-title");
+
+        Region s1 = new Region();
+        Region s2 = new Region();
+        HBox.setHgrow(s1, Priority.ALWAYS);
+        HBox.setHgrow(s2, Priority.ALWAYS);
+
+        Button voiceBtn = new Button();
+        voiceBtn.setGraphic(Icons.svg(Icons.CALL, 18, Color.web("#6415D5")));
+        voiceBtn.getStyleClass().add("icon-btn");
+        voiceBtn.setTooltip(new Tooltip("Voice Call"));
+        voiceBtn.setOnAction(e -> { if (onStartCall != null) onStartCall.accept(c, false); });
+
+        Button videoBtn = new Button();
+        videoBtn.setGraphic(Icons.svg(Icons.VIDEO_CALL, 20, Color.web("#27E85A")));
+        videoBtn.getStyleClass().add("icon-btn");
+        videoBtn.setTooltip(new Tooltip("Video Call"));
+        videoBtn.setOnAction(e -> { if (onStartCall != null) onStartCall.accept(c, true); });
+
+        HBox header = new HBox(8, backBtn, s1, title, s2, videoBtn, voiceBtn);
+        header.getStyleClass().add("header-bar");
+        header.setAlignment(Pos.CENTER);
+
+        VBox listBox = new VBox(6);
+        listBox.getStyleClass().add("card-group");
+        listBox.setPadding(new Insets(12));
+
+        Label loading = new Label("Loading call history...");
+        loading.getStyleClass().add("row-subtitle");
+        listBox.getChildren().add(loading);
+
+        VBox wrap = new VBox(12, listBox);
+        wrap.setPadding(new Insets(16));
+        ScrollPane scroll = new ScrollPane(wrap);
+        scroll.setFitToWidth(true);
+        scroll.setHbarPolicy(ScrollPane.ScrollBarPolicy.NEVER);
+
+        pane.setTop(header);
+        pane.setCenter(scroll);
+
+        new Thread(() -> {
+            List<Models.CallRecord> calls = CloudSession.loadCallHistory(c.id);
+            javafx.application.Platform.runLater(() -> {
+                listBox.getChildren().clear();
+                if (calls.isEmpty()) {
+                    Label empty = new Label("No calls with " + c.getFullName() + " yet.");
+                    empty.getStyleClass().add("row-subtitle");
+                    listBox.getChildren().add(empty);
+                    return;
+                }
+                for (int i = 0; i < calls.size(); i++) {
+                    if (i > 0) listBox.getChildren().add(new Separator());
+                    Models.CallRecord rec = calls.get(i);
+                    boolean isVideo = "VIDEO".equals(rec.callType());
+                    boolean isMissed = "MISSED".equals(rec.outcome()) || "DECLINED".equals(rec.outcome())
+                        || (!rec.outgoing() && !"ANSWERED".equals(rec.outcome()));
+
+                    javafx.scene.Node icon = Icons.svg(isVideo ? Icons.VIDEO_CALL : Icons.CALL, 18,
+                        isMissed ? Color.web("#FF453A") : (isVideo ? Color.web("#27E85A") : Color.web("#6415D5")));
+
+                    Label lbl = new Label(rec.outcomeLabel() + (isVideo ? " Video Call" : " Voice Call"));
+                    lbl.getStyleClass().add("row-title");
+                    lbl.setStyle(isMissed ? "-fx-text-fill: #FF453A;" : "");
+
+                    String dur = rec.formatDuration();
+                    Label timeLbl = new Label(Models.formatTime(rec.startedAtEpochMs(), false) + (dur.isEmpty() ? "" : " (" + dur + ")"));
+                    timeLbl.getStyleClass().add("row-subtitle");
+
+                    VBox textCol = new VBox(2, lbl, timeLbl);
+                    HBox row = new HBox(12, icon, textCol);
+                    row.setAlignment(Pos.CENTER_LEFT);
+                    row.setPadding(new Insets(4, 2, 4, 2));
+                    listBox.getChildren().add(row);
+                }
+            });
+        }).start();
+
         return pane;
     }
 

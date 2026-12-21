@@ -221,6 +221,22 @@ final class ServerDatabase {
             st.execute("CREATE INDEX IF NOT EXISTS idx_messages_recipient ON messages (recipient_email, id)");
 
             st.execute("""
+                CREATE TABLE IF NOT EXISTS call_history (
+                    id BIGSERIAL PRIMARY KEY,
+                    call_id VARCHAR(64) NOT NULL,
+                    caller_email VARCHAR(255) NOT NULL,
+                    callee_email VARCHAR(255) NOT NULL,
+                    call_type VARCHAR(16) NOT NULL,
+                    outcome VARCHAR(16) NOT NULL,
+                    started_at BIGINT NOT NULL,
+                    duration_sec INT DEFAULT 0,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                )
+            """);
+            st.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_call_history_call_id ON call_history (call_id)");
+            st.execute("CREATE INDEX IF NOT EXISTS idx_call_history_users ON call_history (caller_email, callee_email, started_at DESC)");
+
+            st.execute("""
                 DO $$ BEGIN
                     ALTER TABLE user_sessions
                         ADD CONSTRAINT fk_user_sessions_user

@@ -344,6 +344,59 @@ public class CloudSession {
         ensureConnected().callRpc("RESET_PASSWORD", enc(email), enc(resetToken), enc(newPassword));
     }
 
+    public static void logCall(String callId, String peerEmail, boolean outgoing, String callType,
+                               String outcome, long startedAtMs, int durationSec) {
+        new Thread(() -> {
+            try {
+                ensureConnected().callRpc("LOG_CALL",
+                    enc(callId),
+                    enc(peerEmail),
+                    String.valueOf(outgoing),
+                    enc(callType),
+                    enc(outcome),
+                    String.valueOf(startedAtMs),
+                    String.valueOf(Math.max(0, durationSec))
+                );
+            } catch (Exception ignored) {}
+        }, "waylink-log-call").start();
+    }
+
+    public static List<Models.CallRecord> loadCallHistory(String peerEmailOrNull) {
+        List<Models.CallRecord> list = new ArrayList<>();
+        try {
+            String filter = peerEmailOrNull == null ? "" : peerEmailOrNull.trim().toLowerCase();
+            String res = ensureConnected().callRpc("LOAD_CALLS", enc(filter));
+            if (res == null || res.isBlank()) return list;
+            for (String item : res.split(";")) {
+                if (item.isBlank()) continue;
+                String[] f = item.split(",", 11);
+                if (f.length < 10) continue;
+                String callId = dec(f[0]);
+                String peerEmail = dec(f[1]);
+                String peerName = dec(f[2]);
+                String peerUsername = dec(f[3]);
+                String colorHex = dec(f[4]);
+                boolean outgoing = Boolean.parseBoolean(f[5]);
+                String callType = dec(f[6]);
+                String outcome = dec(f[7]);
+                long startedAt = parseLongSafe(f[8], 0L);
+                int duration = (int) parseLongSafe(f[9], 0L);
+                String avatarB64 = f.length > 10 ? f[10] : "";
+                String avatarPath = saveAvatarIfPresent(peerEmail, avatarB64);
+                Color color = colorHex.startsWith("#") ? Color.web(colorHex) : Color.web("#6415D5");
+                list.add(new Models.CallRecord(
+                    callId, peerEmail, peerName, peerUsername, avatarPath, color,
+                    outgoing, callType, outcome, startedAt, duration
+                ));
+            }
+        } catch (Exception ignored) {}
+        return list;
+    }
+
+    public static void clearCallHistory() {
+        try { ensureConnected().callRpc("CLEAR_CALLS"); } catch (Exception ignored) {}
+    }
+
     public static Models.Contact findUser(String query, String excludeEmail) {
         try {
             String res = ensureConnected().callRpc("FIND_USER", enc(query), enc(excludeEmail));

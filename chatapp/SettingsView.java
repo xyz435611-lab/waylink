@@ -26,6 +26,7 @@ public final class SettingsView extends BorderPane {
     private final Consumer<String> onUnblockUser;
     private final Runnable onOpenProfile;
     private final Runnable onSessionInvalidated;
+    private java.util.function.BiConsumer<Models.Contact, Boolean> onStartCall;
     private boolean darkMode;
     private boolean use24Hour;
 
@@ -49,6 +50,10 @@ public final class SettingsView extends BorderPane {
         setCenter(rightPane);
 
         showAppearanceDetail();
+    }
+
+    public void setOnStartCall(java.util.function.BiConsumer<Models.Contact, Boolean> onStartCall) {
+        this.onStartCall = onStartCall;
     }
 
     private VBox buildSidebar() {
@@ -106,8 +111,8 @@ public final class SettingsView extends BorderPane {
         java.util.List<SettingItem> featureItems = java.util.List.of(
             new SettingItem("saved messages notes files", settingRow(Icons.settingsBadgeIcon(Icons.BOOKMARK, Color.web("#6415D5")), "Saved Messages", null,
                 () -> showSimpleDetail("Saved Messages", "Forward messages or store personal notes and files here."))),
-            new SettingItem("recent calls voice video", settingRow(Icons.settingsBadgeIcon(Icons.CALL, Color.web("#27E85A")), "Recent Calls", null,
-                () -> showSimpleDetail("Recent Calls", "Your recent voice and video calls appear here."))),
+            new SettingItem("recent calls voice video history", settingRow(Icons.settingsBadgeIcon(Icons.CALL, Color.web("#27E85A")), "Recent Calls", null,
+                this::showRecentCallsDetail)),
             new SettingItem("stickers packs", settingRow(Icons.settingsBadgeIcon(Icons.STICKER, Color.web("#6415D5")), "Stickers", null,
                 () -> showSimpleDetail("Stickers", "Sticker packs sync across your Waylink devices.")))
         );
@@ -623,6 +628,115 @@ public final class SettingsView extends BorderPane {
 
         card.getChildren().addAll(title, listBox);
         setRightCard(card);
+    }
+
+    private void showRecentCallsDetail() {
+        VBox card = new VBox(14);
+        card.setPadding(new Insets(24));
+        card.setMaxWidth(540);
+
+        Label title = new Label("Recent Calls");
+        title.getStyleClass().add("header-title");
+        title.setStyle("-fx-font-size: 20px;");
+
+        Region hdrSpacer = new Region();
+        HBox.setHgrow(hdrSpacer, Priority.ALWAYS);
+
+        Button clearBtn = new Button("Clear");
+        clearBtn.getStyleClass().add("danger-btn");
+        clearBtn.setVisible(false);
+        clearBtn.setManaged(false);
+
+        HBox hdrRow = new HBox(10, title, hdrSpacer, clearBtn);
+        hdrRow.setAlignment(Pos.CENTER_LEFT);
+
+        VBox listBox = new VBox(6);
+        listBox.getStyleClass().add("card-group");
+        listBox.setPadding(new Insets(12));
+
+        Label loading = new Label("Loading recent calls...");
+        loading.getStyleClass().add("row-subtitle");
+        listBox.getChildren().add(loading);
+
+        clearBtn.setOnAction(e -> {
+            clearBtn.setDisable(true);
+            new Thread(() -> {
+                CloudSession.clearCallHistory();
+                Platform.runLater(this::showRecentCallsDetail);
+            }).start();
+        });
+
+        card.getChildren().addAll(hdrRow, listBox);
+        setRightCard(card);
+
+        new Thread(() -> {
+            List<Models.CallRecord> calls = CloudSession.loadCallHistory(null);
+            Platform.runLater(() -> {
+                listBox.getChildren().clear();
+                if (calls.isEmpty()) {
+                    Label empty = new Label("No recent calls yet.");
+                    empty.getStyleClass().add("row-subtitle");
+                    listBox.getChildren().add(empty);
+                    return;
+                }
+                clearBtn.setVisible(true);
+                clearBtn.setManaged(true);
+                for (int i = 0; i < calls.size(); i++) {
+                    if (i > 0) listBox.getChildren().add(new Separator());
+                    listBox.getChildren().add(buildCallRecordRow(calls.get(i)));
+                }
+            });
+        }).start();
+    }
+
+    private HBox buildCallRecordRow(Models.CallRecord rec) {
+        String initials = (rec.peerName() != null && !rec.peerName().isBlank())
+            ? rec.peerName().substring(0, 1).toUpperCase() : "U";
+        StackPane avatar = Icons.avatar(initials, rec.peerAvatarColor(), rec.peerAvatarPath(), 38, false);
+
+        Label nameLbl = new Label(rec.peerName());
+        nameLbl.getStyleClass().add("row-title");
+
+        boolean isMissedOrDeclined = "MISSED".equals(rec.outcome()) || "DECLINED".equals(rec.outcome())
+            || (!rec.outgoing() && !"ANSWERED".equals(rec.outcome()));
+        String dur = rec.formatDuration();
+        String when = Models.formatTime(rec.startedAtEpochMs(), use24Hour);
+        String typeLabel = "VIDEO".equals(rec.callType()) ? "Video" : "Voice";
+        String metaText = rec.outcomeLabel() + " " + typeLabel + " — " + when + (dur.isEmpty() ? "" : " (" + dur + ")");
+
+        Label metaLbl = new Label(metaText);
+        metaLbl.setStyle("-fx-font-size: 12px; -fx-text-fill: "
+            + (isMissedOrDeclined ? "#FF453A;" : (darkMode ? "#9CA3AF;" : "#52525B;")));
+
+        VBox infoCol = new VBox(2, nameLbl, metaLbl);
+        Region spacer = new Region();
+        HBox.setHgrow(spacer, Priority.ALWAYS);
+
+        Button voiceBtn = new Button();
+        voiceBtn.setGraphic(Icons.svg(Icons.CALL, 16, Color.web("#6415D5")));
+        voiceBtn.getStyleClass().add("icon-btn");
+        voiceBtn.setTooltip(new Tooltip("Voice Call"));
+        voiceBtn.setOnAction(e -> triggerCallBack(rec, false));
+
+        Button videoBtn = new Button();
+        videoBtn.setGraphic(Icons.svg(Icons.VIDEO_CALL, 18, Color.web("#27E85A")));
+        videoBtn.getStyleClass().add("icon-btn");
+        videoBtn.setTooltip(new Tooltip("Video Call"));
+        videoBtn.setOnAction(e -> triggerCallBack(rec, true));
+
+        HBox row = new HBox(10, avatar, infoCol, spacer, voiceBtn, videoBtn);
+        row.setAlignment(Pos.CENTER_LEFT);
+        row.setPadding(new Insets(4, 2, 4, 2));
+        return row;
+    }
+
+    private void triggerCallBack(Models.CallRecord rec, boolean video) {
+        if (onStartCall == null) return;
+        Models.Contact peer = new Models.Contact(
+            rec.peerEmail(), rec.peerName(), "", "", "", "", "",
+            rec.peerUsername(), rec.peerAvatarPath(), "online", true, 0, rec.peerAvatarColor()
+        );
+        onStartCall.accept(peer, video);
     }
 
     private void showSimpleDetail(String heading, String bodyText) {
