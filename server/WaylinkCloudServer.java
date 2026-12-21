@@ -78,6 +78,7 @@ public final class WaylinkCloudServer extends WebSocketServer {
                 case "MEDIA"        -> chat.handleMedia(socket, frame);
                 case "TYPING"       -> chat.handleTyping(socket, frame);
                 case "PIN_MSG"      -> chat.handlePin(socket, frame);
+                case "RTC_SIGNAL"   -> chat.handleRtcSignal(socket, frame);
                 case "REQ"          -> { if (frame.size() >= 3) rpc.dispatch(socket, frame); }
                 default             -> { /* Ignore unsupported or untrusted frame commands */ }
             }

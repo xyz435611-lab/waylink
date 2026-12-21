@@ -348,6 +348,35 @@ final class RealtimeChatHandler {
         }
     }
 
+    /** Relays authenticated WebRTC signaling (INVITE, ACCEPT, REJECT, OFFER, ANSWER, ICE, END) between online peers. */
+    void handleRtcSignal(WebSocket socket, Frame frame) {
+        Principal actor = requireSenderMatches(socket, frame, 6, 1);
+        if (actor == null) return;
+
+        String recipient = frame.lower(2);
+        String callId = frame.id(3, 64);
+        String signalType = frame.trimmed(4).toUpperCase();
+        if (recipient.isEmpty() || recipient.equals(actor.email()) || !ALLOWED_RTC_SIGNALS.contains(signalType)) {
+            return;
+        }
+        if (isBlockedBetween(recipient, actor.email()) || isBlockedBetween(actor.email(), recipient)) {
+            if ("INVITE".equals(signalType) && socket.isOpen()) {
+                socket.send("RTC_SIGNAL|" + recipient + "|" + actor.email() + "|" + callId + "|REJECT|" + encode("UNAVAILABLE"));
+            }
+            return;
+        }
+
+        String payload = frame.decodedText(5, 65_536);
+        WebSocket peerSocket = onlineByEmail.get(recipient);
+        if (peerSocket == null || !peerSocket.isOpen()) {
+            if ("INVITE".equals(signalType) && socket.isOpen()) {
+                socket.send("RTC_SIGNAL|" + recipient + "|" + actor.email() + "|" + callId + "|REJECT|" + encode("OFFLINE"));
+            }
+            return;
+        }
+        peerSocket.send("RTC_SIGNAL|" + actor.email() + "|" + recipient + "|" + callId + "|" + signalType + "|" + encode(payload));
+    }
+
     // ==================== PRESENCE, GROUP & PERSISTENCE HELPERS ====================
 
     void sendPresenceTo(WebSocket socket) {

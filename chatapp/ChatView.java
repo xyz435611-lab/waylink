@@ -24,6 +24,7 @@ import java.io.File;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.*;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -40,6 +41,7 @@ public final class ChatView extends BorderPane {
     private final Consumer<Models.Contact> onOpenContactInfo;
     private final Runnable onUnreadChanged;
     private final Runnable onContactsChanged;
+    private BiConsumer<Models.Contact, Boolean> onStartCall;
     private WaylinkSocketClient socketClient;
 
     private final VBox recentChatsList = new VBox();
@@ -87,6 +89,10 @@ public final class ChatView extends BorderPane {
 
     public void setSocketClient(WaylinkSocketClient socketClient) {
         this.socketClient = socketClient;
+    }
+
+    public void setOnStartCall(BiConsumer<Models.Contact, Boolean> onStartCall) {
+        this.onStartCall = onStartCall;
     }
 
     public void setDarkMode(boolean darkMode) {
@@ -2156,12 +2162,18 @@ public final class ChatView extends BorderPane {
     }
 
     private void showCallAlert(Models.Contact contact, boolean video) {
-        Alert alert = new Alert(Alert.AlertType.INFORMATION);
-        alert.setTitle(video ? "Video Call" : "Voice Call");
-        alert.setHeaderText((video ? "Starting video call with " : "Calling ") + contact.getFullName() + "...");
-        alert.setContentText("Ringing " + contact.getVisiblePhone());
-        UITheme.themeAlert(alert);
-        ThemeHelper.styleDialog(alert, darkMode);
-        alert.showAndWait();
+        if (contact.isGroup) {
+            Alert alert = new Alert(Alert.AlertType.INFORMATION);
+            alert.setTitle(video ? "Video Call" : "Voice Call");
+            alert.setHeaderText("Group calling unavailable");
+            alert.setContentText("Peer-to-peer WebRTC voice and video calls are currently supported for 1-on-1 chats.");
+            UITheme.themeAlert(alert);
+            ThemeHelper.styleDialog(alert, darkMode);
+            alert.showAndWait();
+            return;
+        }
+        if (onStartCall != null) {
+            onStartCall.accept(contact, video);
+        }
     }
 }

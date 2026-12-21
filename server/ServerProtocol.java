@@ -18,6 +18,7 @@ final class ServerProtocol {
     static final int MAX_TEXT_FRAME_CHARS = 128 * 1024;
     static final int MAX_AVATAR_B64_CHARS = 4 * 1024 * 1024 + 128;
     static final Set<String> ALLOWED_MEDIA_TYPES = Set.of("IMAGE", "AUDIO", "VIDEO", "FILE");
+    static final Set<String> ALLOWED_RTC_SIGNALS = Set.of("INVITE", "ACCEPT", "REJECT", "OFFER", "ANSWER", "ICE", "END");
 
     private static final Set<String> BLOCKED_EXTENSIONS = Set.of(
         ".exe", ".bat", ".cmd", ".ps1", ".vbs", ".vbe", ".js", ".jse", ".wsf", ".wsh",

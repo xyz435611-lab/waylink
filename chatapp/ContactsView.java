@@ -20,6 +20,7 @@ public final class ContactsView extends BorderPane {
     private final Consumer<Models.Contact> onOpenSharedMedia;
     private final java.util.function.BiConsumer<Models.Contact, Models.Contact> onShareContact;
     private final Runnable onBlockChanged;
+    private java.util.function.BiConsumer<Models.Contact, Boolean> onStartCall;
     private boolean darkMode = true;
 
     private final VBox contactListBox = new VBox();
@@ -53,6 +54,10 @@ public final class ContactsView extends BorderPane {
 
     public void setDarkMode(boolean darkMode) {
         this.darkMode = darkMode;
+    }
+
+    public void setOnStartCall(java.util.function.BiConsumer<Models.Contact, Boolean> onStartCall) {
+        this.onStartCall = onStartCall;
     }
 
     public void refresh() {
@@ -217,21 +222,17 @@ public final class ContactsView extends BorderPane {
         Button videoBtn = new Button();
         videoBtn.setGraphic(Icons.svg(Icons.VIDEO_CALL, 22, Color.web("#27E85A")));
         videoBtn.getStyleClass().add("icon-btn");
+        videoBtn.setTooltip(new Tooltip("Video Call"));
         videoBtn.setOnAction(e -> {
-            Alert a = new Alert(Alert.AlertType.INFORMATION, "Starting video call with " + c.getVisiblePhone(), ButtonType.OK);
-            a.setHeaderText(c.getFullName());
-            ThemeHelper.styleDialog(a, darkMode);
-            a.showAndWait();
+            if (onStartCall != null) onStartCall.accept(c, true);
         });
 
         Button callBtn = new Button();
         callBtn.setGraphic(Icons.svg(Icons.CALL, 20, Color.web("#6415D5")));
         callBtn.getStyleClass().add("icon-btn");
+        callBtn.setTooltip(new Tooltip("Voice Call"));
         callBtn.setOnAction(e -> {
-            Alert a = new Alert(Alert.AlertType.INFORMATION, "Calling " + c.getVisiblePhone(), ButtonType.OK);
-            a.setHeaderText(c.getFullName());
-            ThemeHelper.styleDialog(a, darkMode);
-            a.showAndWait();
+            if (onStartCall != null) onStartCall.accept(c, false);
         });
 
         HBox topProfile = new HBox(16, avatar, nameBox, pSpacer, videoBtn, callBtn);

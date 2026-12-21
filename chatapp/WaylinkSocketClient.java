@@ -61,6 +61,11 @@ public class WaylinkSocketClient extends WebSocketClient {
         void onProfileUpdated(String email, String firstName, String lastName, String username, String bio, String savedAvatarPath);
     }
 
+    @FunctionalInterface
+    public interface RtcSignalHandler {
+        void onRtcSignal(String fromEmail, String callId, String signalType, String payload);
+    }
+
     private static final int MAX_MEDIA_BYTES = 25 * 1024 * 1024;
     private static final int MAX_AVATAR_BYTES = 3 * 1024 * 1024;
     private static final Set<String> BLOCKED_EXTENSIONS = Set.of(
@@ -99,6 +104,7 @@ public class WaylinkSocketClient extends WebSocketClient {
     private Runnable onConnectedStatus;
     private Runnable onSessionRevoked;
     private Runnable onJwtRefreshRequired;
+    private RtcSignalHandler onRtcSignal;
     private final Map<String, CompletableFuture<String>> pendingRpcs = new ConcurrentHashMap<>();
 
     public WaylinkSocketClient(String serverUri, String userEmail) throws Exception {
@@ -113,6 +119,10 @@ public class WaylinkSocketClient extends WebSocketClient {
     public void setSessionCallbacks(Runnable onSessionRevoked, Runnable onJwtRefreshRequired) {
         this.onSessionRevoked = onSessionRevoked;
         this.onJwtRefreshRequired = onJwtRefreshRequired;
+    }
+
+    public void setRtcSignalHandler(RtcSignalHandler onRtcSignal) {
+        this.onRtcSignal = onRtcSignal;
     }
 
     public void setHandlers(Consumer<Set<String>> onOnlineListUpdate,
@@ -304,6 +314,14 @@ public class WaylinkSocketClient extends WebSocketClient {
             if (onProfileUpdate != null) {
                 Platform.runLater(() -> onProfileUpdate.onProfileUpdated(email, first, last, username, bio, finalAvatarPath));
             }
+        } else if ("RTC_SIGNAL".equals(cmd) && parts.length >= 6) {
+            String fromEmail = parts[1].trim().toLowerCase();
+            String callId = parts[3].trim();
+            String signalType = parts[4].trim().toUpperCase();
+            String payload = decodeStr(parts[5]);
+            if (onRtcSignal != null) {
+                Platform.runLater(() -> onRtcSignal.onRtcSignal(fromEmail, callId, signalType, payload));
+            }
         }
     }
 
@@ -335,6 +353,12 @@ public class WaylinkSocketClient extends WebSocketClient {
     public void sendPin(String fromEmail, String toKey, String preview) {
         if (!isOpen()) return;
         send("PIN_MSG|" + sanitizeToken(fromEmail).toLowerCase() + "|" + sanitizeToken(toKey).toLowerCase() + "|" + encodeStr(preview));
+    }
+
+    public void sendRtcSignal(String fromEmail, String toEmail, String callId, String signalType, String payload) {
+        if (!isOpen()) return;
+        send("RTC_SIGNAL|" + sanitizeToken(fromEmail).toLowerCase() + "|" + sanitizeToken(toEmail).toLowerCase()
+            + "|" + sanitizeToken(callId) + "|" + sanitizeToken(signalType).toUpperCase() + "|" + encodeStr(payload));
     }
 
     public void sendTyping(String fromEmail, String toEmail, boolean typing) {

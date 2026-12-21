@@ -50,6 +50,7 @@ public class ChatApp extends Application {
     private Label chatBadgeLbl;
     private Timeline sessionHeartbeatTimer;
     private volatile boolean refreshingJwt = false;
+    private CallWindow activeCallWindow;
 
     @Override
     public void start(Stage stage) {
@@ -83,7 +84,12 @@ public class ChatApp extends Application {
 
     @Override
     public void stop() {
+        if (activeCallWindow != null) {
+            activeCallWindow.endCall(true);
+            activeCallWindow = null;
+        }
         disconnectSocket();
+        WebRtcCallEngine.shutdownFactory();
     }
 
     private void showWelcomeScreen() {
@@ -202,6 +208,8 @@ public class ChatApp extends Application {
             }
         );
         chatView.setUse24HourFormat(use24Hour);
+        chatView.setOnStartCall(this::startOutgoingCall);
+        contactsView.setOnStartCall(this::startOutgoingCall);
 
         settingsView = new SettingsView(
             currentUser,
@@ -287,6 +295,7 @@ public class ChatApp extends Application {
                 this::handleSessionExpiredOrRevoked,
                 this::refreshJwtInBackground
             );
+            socketClient.setRtcSignalHandler(this::handleIncomingRtcSignal);
             String activeJwt = CloudSession.getActiveAccessJwt(currentUser.email);
             socketClient.authenticateSession(currentUser.email, activeJwt);
             primaryStage.setTitle("waylink \u2014 " + currentUser.username + " (Online)");
@@ -371,7 +380,62 @@ public class ChatApp extends Application {
         if (contactsView != null) contactsView.refresh();
     }
 
+    private void startOutgoingCall(Models.Contact peer, boolean videoCall) {
+        if (currentUser == null || socketClient == null || !socketClient.isOpen()) return;
+        if (activeCallWindow != null) {
+            javafx.scene.control.Alert busy = new javafx.scene.control.Alert(javafx.scene.control.Alert.AlertType.INFORMATION);
+            busy.setTitle("Call In Progress");
+            busy.setHeaderText("Already on a call");
+            busy.setContentText("End your current call before starting a new one.");
+            UITheme.themeAlert(busy);
+            ThemeHelper.styleDialog(busy, darkMode);
+            busy.showAndWait();
+            return;
+        }
+        activeCallWindow = CallWindow.openOutgoing(
+            primaryStage, peer, currentUser.email, videoCall, socketClient,
+            () -> activeCallWindow = null
+        );
+    }
+
+    private void handleIncomingRtcSignal(String fromEmail, String callId, String signalType, String payload) {
+        if (currentUser == null || socketClient == null) return;
+        if ("INVITE".equals(signalType)) {
+            if (activeCallWindow != null) {
+                socketClient.sendRtcSignal(currentUser.email, fromEmail, callId, "REJECT", "BUSY");
+                return;
+            }
+            boolean isVideo = "VIDEO".equalsIgnoreCase(payload);
+            Models.Contact caller = findContactByEmail(fromEmail);
+            activeCallWindow = CallWindow.openIncoming(
+                primaryStage, caller, currentUser.email, callId, isVideo, socketClient,
+                () -> activeCallWindow = null
+            );
+            return;
+        }
+        if (activeCallWindow != null && callId.equals(activeCallWindow.getCallId())) {
+            activeCallWindow.handleSignal(signalType, payload);
+        }
+    }
+
+    private Models.Contact findContactByEmail(String email) {
+        if (contacts != null) {
+            for (Models.Contact c : contacts) {
+                if (!c.isGroup && c.id.equalsIgnoreCase(email)) return c;
+            }
+        }
+        String fallbackName = email.contains("@") ? email.substring(0, email.indexOf('@')) : email;
+        return new Models.Contact(
+            email, fallbackName, "", "", "", "", "", "@" + fallbackName, "",
+            "online", true, 0, Color.web("#6415D5")
+        );
+    }
+
     private void disconnectSocket() {
+        if (activeCallWindow != null) {
+            activeCallWindow.endCall(true);
+            activeCallWindow = null;
+        }
         stopSessionHeartbeat();
         CloudSession.close();
         socketClient = null;
