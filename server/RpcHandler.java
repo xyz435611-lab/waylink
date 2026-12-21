@@ -657,6 +657,7 @@ final class RpcHandler {
             ps.executeUpdate();
         }
         sendOk(socket, requestId, "OK");
+        chat.broadcastPresence();
     }
 
     private void handleLoadContacts(WebSocket socket, String requestId) throws Exception {
@@ -793,6 +794,7 @@ final class RpcHandler {
             ps.executeUpdate();
         }
         sendOk(socket, requestId, "OK");
+        chat.broadcastPresence();
     }
 
     private void handleLoadBlocked(WebSocket socket, String requestId) throws Exception {
@@ -856,6 +858,7 @@ final class RpcHandler {
             }
         }
         sendOk(socket, requestId, groupId);
+        chat.broadcastPresence();
     }
 
     private void handleAddGroupMember(WebSocket socket, String requestId, Frame frame) throws Exception {
@@ -872,6 +875,7 @@ final class RpcHandler {
             ps.executeUpdate();
         }
         sendOk(socket, requestId, "OK");
+        chat.broadcastPresence();
     }
 
     private void handleLeaveGroup(WebSocket socket, String requestId, Frame frame) throws Exception {

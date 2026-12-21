@@ -467,26 +467,45 @@ final class RealtimeChatHandler {
 
     private Set<String> getAuthorizedOnlinePeers(String viewerEmail) {
         Set<String> visible = new HashSet<>();
+        String viewer = viewerEmail == null ? "" : viewerEmail.trim().toLowerCase();
+        if (viewer.isEmpty()) return visible;
+
         try (Connection conn = db.borrow(); PreparedStatement ps = conn.prepareStatement("""
-            SELECT LOWER(contact_email) FROM user_contacts WHERE LOWER(owner_email) = ?
-            UNION
-            SELECT LOWER(owner_email) FROM user_contacts WHERE LOWER(contact_email) = ?
-            UNION
-            SELECT LOWER(gm2.member_email) FROM group_members gm1
-            JOIN group_members gm2 ON gm1.group_id = gm2.group_id
-            WHERE LOWER(gm1.member_email) = ?
+            SELECT peer FROM (
+                SELECT LOWER(TRIM(contact_email)) AS peer FROM user_contacts WHERE LOWER(TRIM(owner_email)) = ?
+                UNION
+                SELECT LOWER(TRIM(owner_email)) AS peer FROM user_contacts WHERE LOWER(TRIM(contact_email)) = ?
+                UNION
+                SELECT LOWER(TRIM(gm2.member_email)) AS peer FROM group_members gm1
+                JOIN group_members gm2 ON gm1.group_id = gm2.group_id
+                WHERE LOWER(TRIM(gm1.member_email)) = ?
+            ) peers
+            WHERE peer IS NOT NULL
+              AND peer <> ?
+              AND NOT EXISTS (
+                  SELECT 1 FROM blocked_users bu
+                  WHERE LOWER(TRIM(bu.owner_email)) = peers.peer
+                    AND LOWER(TRIM(bu.blocked_email)) = ?
+              )
         """)) {
-            ps.setString(1, viewerEmail);
-            ps.setString(2, viewerEmail);
-            ps.setString(3, viewerEmail);
+            ps.setString(1, viewer);
+            ps.setString(2, viewer);
+            ps.setString(3, viewer);
+            ps.setString(4, viewer);
+            ps.setString(5, viewer);
             ResultSet rs = ps.executeQuery();
             while (rs.next()) {
                 String peer = rs.getString(1);
-                if (peer != null && onlineByEmail.containsKey(peer) && !isBlockedBetween(peer, viewerEmail)) {
-                    visible.add(peer);
+                if (peer != null) {
+                    WebSocket peerSocket = onlineByEmail.get(peer);
+                    if (peerSocket != null && peerSocket.isOpen()) {
+                        visible.add(peer);
+                    }
                 }
             }
-        } catch (SQLException ignored) {}
+        } catch (SQLException e) {
+            System.err.println("[waylink-cloud] getAuthorizedOnlinePeers failed: " + e.getMessage());
+        }
         return visible;
     }
 

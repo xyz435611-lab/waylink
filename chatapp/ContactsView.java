@@ -146,6 +146,7 @@ public final class ContactsView extends BorderPane {
             if (!exists) {
                 contacts.add(found);
                 CloudSession.addContact(currentUserEmail, found.id);
+                if (onBlockChanged != null) onBlockChanged.run();
             }
             showContactInfo(found);
         });
