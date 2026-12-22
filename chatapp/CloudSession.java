@@ -2,10 +2,7 @@ package chatapp;
 
 import javafx.scene.paint.Color;
 
-import java.io.File;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.util.*;
 import java.util.concurrent.TimeUnit;
 
@@ -18,10 +15,12 @@ public class CloudSession {
 
     public record LoginResult(Models.UserProfile user, boolean needsVerification) {}
     public record SessionsListResult(int ttlDays, List<Models.DeviceSession> sessions) {}
+    public record SecretChatState(boolean active, int effectiveTtlSec) {}
 
     private static WaylinkSocketClient client;
     private static volatile String activeEmail = "";
     private static volatile String activeJwt = "";
+    private static final java.util.concurrent.ConcurrentHashMap<String, String> E2EE_PUBKEY_CACHE = new java.util.concurrent.ConcurrentHashMap<>();
 
     public static synchronized WaylinkSocketClient ensureConnected() throws Exception {
         if (client != null && client.isOpen()) {
@@ -312,10 +311,6 @@ public class CloudSession {
         return user;
     }
 
-    public static boolean verifyCode(String email, String code) throws Exception {
-        return verifyCode(email, code, "");
-    }
-
     public static boolean verifyCode(String email, String code, String challengeToken) throws Exception {
         WaylinkSocketClient c = ensureConnected();
         String res = c.callRpc("VERIFY",
@@ -339,10 +334,6 @@ public class CloudSession {
             c.authenticateSession(user.email, jwt);
         }
         return ok;
-    }
-
-    public static void resendCode(String email) throws Exception {
-        resendCode(email, "");
     }
 
     public static void resendCode(String email, String challengeToken) throws Exception {
@@ -470,6 +461,71 @@ public class CloudSession {
                 ensureConnected().callRpc("SET_SECRET_TIMER", String.valueOf(seconds));
             } catch (Exception ignored) {}
         }).start();
+    }
+
+    public static void registerE2eePublicKey(String pubKeyB64) {
+        if (pubKeyB64 == null || pubKeyB64.isBlank()) return;
+        try {
+            ensureConnected().callRpc("REGISTER_E2EE_KEY", enc(pubKeyB64.trim()));
+        } catch (Exception ignored) {}
+    }
+
+    public static String getPeerE2eePublicKey(String peerEmail, boolean forceRefresh) {
+        if (peerEmail == null || peerEmail.isBlank()) return "";
+        String norm = peerEmail.trim().toLowerCase();
+        if (!forceRefresh) {
+            String cached = E2EE_PUBKEY_CACHE.get(norm);
+            if (cached != null && !cached.isBlank()) return cached;
+        }
+        try {
+            String res = ensureConnected().callRpc("GET_E2EE_KEY", enc(norm));
+            String key = dec(res).trim();
+            if (!key.isBlank()) {
+                E2EE_PUBKEY_CACHE.put(norm, key);
+            }
+            return key;
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    public static Map<String, String> getGroupE2eePublicKeys(String groupId) {
+        Map<String, String> result = new LinkedHashMap<>();
+        if (groupId == null || groupId.isBlank()) return result;
+        String target = groupId.startsWith("group:") ? groupId : ("group:" + groupId);
+        try {
+            String res = ensureConnected().callRpc("GET_E2EE_KEY", enc(target));
+            if (res == null || res.isBlank()) return result;
+            for (String item : res.split(";")) {
+                if (item.isBlank()) continue;
+                String[] f = item.split(",", 2);
+                if (f.length == 2) {
+                    String member = dec(f[0]).trim().toLowerCase();
+                    String pubKey = dec(f[1]).trim();
+                    if (!member.isEmpty() && !pubKey.isEmpty()) {
+                        result.put(member, pubKey);
+                        E2EE_PUBKEY_CACHE.put(member, pubKey);
+                    }
+                }
+            }
+        } catch (Exception ignored) {}
+        return result;
+    }
+
+    public static SecretChatState getSecretChatState(String peerEmail) {
+        if (peerEmail == null || peerEmail.isBlank() || peerEmail.startsWith("group:")) {
+            return new SecretChatState(false, 300);
+        }
+        try {
+            String res = ensureConnected().callRpc("GET_SECRET_CHAT_STATE", enc(peerEmail.trim().toLowerCase()));
+            if (res != null && !res.isBlank()) {
+                String[] f = res.split("\\|", 2);
+                boolean active = Boolean.parseBoolean(f[0].trim());
+                int ttl = f.length > 1 ? (int) parseLongSafe(f[1], 300L) : 300;
+                return new SecretChatState(active, ttl > 0 ? ttl : 300);
+            }
+        } catch (Exception ignored) {}
+        return new SecretChatState(false, 300);
     }
 
     public static List<Models.Message> loadSecretMessages(String userA, String userB) {
@@ -653,7 +709,7 @@ public class CloudSession {
     }
 
     private static Models.Contact parseContact(String serialized) {
-        String[] f = serialized.split(",", 13);
+        String[] f = serialized.split(",", 14);
         Models.UserProfile u = parseUserProfile(serialized);
         Models.Contact c = new Models.Contact(
             u.email, u.firstName, u.lastName, u.phone, u.phone,
@@ -663,6 +719,9 @@ public class CloudSession {
         c.hidePhone = u.hidePhone;
         if (f.length > 12) {
             c.blocked = Boolean.parseBoolean(f[12]);
+        }
+        if (f.length > 13) {
+            c.blockedByPeer = Boolean.parseBoolean(f[13]);
         }
         return c;
     }

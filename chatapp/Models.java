@@ -142,6 +142,7 @@ public class Models {
         public boolean typing;
         public boolean notificationsEnabled;
         public boolean blocked;
+        public boolean blockedByPeer;
         public boolean hidePhone;
         public boolean isGroup;
         public List<String> groupMembers = new ArrayList<>();
@@ -311,6 +312,7 @@ public class Models {
         public List<Message> secretMessages = new ArrayList<>();
         public int unreadCount;
         public boolean privateMode;
+        public int effectiveSecretTtlSec = 300;
         public String pinnedMsgId;
         public String pinnedPreview;
         public String secretPinnedMsgId;

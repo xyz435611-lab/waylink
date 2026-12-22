@@ -4,25 +4,45 @@ import javafx.application.Platform;
 import org.java_websocket.client.WebSocketClient;
 import org.java_websocket.handshake.ServerHandshake;
 
-import java.io.ByteArrayInputStream;
-import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.IOException;
+import java.io.OutputStream;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.util.*;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
-import java.util.zip.GZIPInputStream;
-import java.util.zip.GZIPOutputStream;
 
 public class WaylinkSocketClient extends WebSocketClient {
 
     @FunctionalInterface
     public interface DirectMessageHandler {
-        void onDirectMessage(String fromEmail, String msgId, long timestamp, String text, boolean isPrivate, long expiresAtMs);
+        void onDirectMessage(String fromEmail, String msgId, long timestamp, String text, boolean isPrivate, long expiresAtMs, int effectiveTtlSec);
+    }
+
+    @FunctionalInterface
+    public interface PrivateAckHandler {
+        void onPrivateAck(String peerEmail, String msgId, long expiresAtMs, int effectiveTtlSec);
+    }
+
+    @FunctionalInterface
+    public interface SecretStateHandler {
+        void onSecretState(String peerEmail, boolean active, int effectiveTtlSec);
+    }
+
+    @FunctionalInterface
+    public interface BlockStatusHandler {
+        void onBlockStatus(String peerEmail, boolean blockedByPeer);
+    }
+
+    @FunctionalInterface
+    public interface MediaErrorHandler {
+        void onMediaError(String msgId, String reason);
     }
 
     @FunctionalInterface
@@ -80,9 +100,43 @@ public class WaylinkSocketClient extends WebSocketClient {
         void onChatCleared(String chatKey);
     }
 
-    private static final int MAX_MEDIA_BYTES = 25 * 1024 * 1024;
+    public static final long MAX_FILE_SIZE_BYTES = 100L * 1024 * 1024; // Strict 100 MB single-file limit
+    private static final long MAX_E2EE_ENVELOPE_BYTES = MAX_FILE_SIZE_BYTES + 131_072L;
+    private static final int CHUNK_SIZE_BYTES = 2 * 1024 * 1024; // 2 MB streaming chunks
     private static final int MAX_AVATAR_BYTES = 3 * 1024 * 1024;
-    private static final long MAX_GZIP_RATIO = 20L; // SA-06: Block zip bombs / zero-filled payloads
+    private static final int MAX_CONCURRENT_RX_TRANSFERS = 8;
+
+    private static final class IncomingMediaRx {
+        final String senderEmail;
+        final String targetField;
+        final long epoch;
+        final String msgId;
+        final String mediaType;
+        final String fileName;
+        final String displaySize;
+        final long expectedEncBytes;
+        final int totalChunks;
+        final boolean isPrivate;
+        final Path tempFile;
+        long receivedBytes = 0L;
+        int receivedChunks = 0;
+
+        IncomingMediaRx(String senderEmail, String targetField, long epoch, String msgId,
+                        String mediaType, String fileName, String displaySize, long expectedEncBytes,
+                        int totalChunks, boolean isPrivate, Path tempFile) {
+            this.senderEmail = senderEmail;
+            this.targetField = targetField;
+            this.epoch = epoch;
+            this.msgId = msgId;
+            this.mediaType = mediaType;
+            this.fileName = fileName;
+            this.displaySize = displaySize;
+            this.expectedEncBytes = expectedEncBytes;
+            this.totalChunks = totalChunks;
+            this.isPrivate = isPrivate;
+            this.tempFile = tempFile;
+        }
+    }
 
     // SA-04: Strict allowlist of safe non-executable attachment extensions
     private static final Set<String> SAFE_ATTACHMENT_EXTENSIONS = Set.of(
@@ -124,6 +178,7 @@ public class WaylinkSocketClient extends WebSocketClient {
     }
 
     private final String userEmail;
+    private volatile String authenticatedEmail = "";
     private volatile String accessJwt = "";
     private Consumer<Set<String>> onOnlineListUpdate;
     private DirectMessageHandler onDirectMessage;
@@ -141,11 +196,27 @@ public class WaylinkSocketClient extends WebSocketClient {
     private MessageDeletedHandler onMessageDeleted;
     private MessageEditedHandler onMessageEdited;
     private ChatClearedHandler onChatCleared;
+    private PrivateAckHandler onPrivateAck;
+    private SecretStateHandler onSecretState;
+    private BlockStatusHandler onBlockStatus;
+    private MediaErrorHandler onMediaError;
     private final Map<String, CompletableFuture<String>> pendingRpcs = new ConcurrentHashMap<>();
+    private final Map<String, IncomingMediaRx> incomingMediaMap = new ConcurrentHashMap<>();
 
     public WaylinkSocketClient(String serverUri, String userEmail) throws Exception {
         super(new URI(serverUri));
         this.userEmail = userEmail == null ? "" : userEmail.trim().toLowerCase();
+        this.authenticatedEmail = this.userEmail;
+    }
+
+    public void setSyncAndSecurityHandlers(PrivateAckHandler onPrivateAck,
+                                           SecretStateHandler onSecretState,
+                                           BlockStatusHandler onBlockStatus,
+                                           MediaErrorHandler onMediaError) {
+        this.onPrivateAck = onPrivateAck;
+        this.onSecretState = onSecretState;
+        this.onBlockStatus = onBlockStatus;
+        this.onMediaError = onMediaError;
     }
 
     public void setAccessJwt(String accessJwt) {
@@ -222,20 +293,35 @@ public class WaylinkSocketClient extends WebSocketClient {
         }
     }
 
-    public void authenticateSession(String email) {
-        authenticateSession(email, this.accessJwt);
-    }
-
     public void authenticateSession(String email, String jwt) {
         this.accessJwt = jwt == null ? "" : jwt.trim();
-        if (isOpen() && email != null && !email.isBlank()) {
+        if (email != null && !email.isBlank()) {
+            this.authenticatedEmail = sanitizeToken(email).toLowerCase();
+        }
+        if (isOpen() && !this.authenticatedEmail.isEmpty()) {
             if (!this.accessJwt.isEmpty()) {
-                send("AUTH|" + sanitizeToken(email).toLowerCase() + "|" + sanitizeToken(this.accessJwt));
+                send("AUTH|" + this.authenticatedEmail + "|" + sanitizeToken(this.accessJwt));
             } else {
-                send("AUTH|" + sanitizeToken(email).toLowerCase());
+                send("AUTH|" + this.authenticatedEmail);
             }
             send("GET_ONLINE");
         }
+    }
+
+    public void requestPendingMedia() {
+        if (isOpen()) send("FETCH_PENDING_MEDIA");
+    }
+
+    public void sendSecretState(String fromEmail, String peerEmail, boolean active) {
+        if (!isOpen() || peerEmail == null || peerEmail.isBlank()) return;
+        send("SECRET_STATE|" + sanitizeToken(fromEmail).toLowerCase() + "|" + sanitizeToken(peerEmail).toLowerCase() + "|" + active);
+    }
+
+    public void sendMediaAck(String myEmail, String msgId) {
+        if (!isOpen() || msgId == null || msgId.isBlank()) return;
+        String email = (myEmail == null || myEmail.isBlank()) ? authenticatedEmail : myEmail;
+        if (email == null || email.isBlank()) return;
+        send("MEDIA_ACK|" + sanitizeToken(email).toLowerCase() + "|" + sanitizeToken(msgId));
     }
 
     @Override
@@ -249,7 +335,7 @@ public class WaylinkSocketClient extends WebSocketClient {
     }
 
     private void handleIncomingMessage(String message) {
-        String[] parts = message.split("\\|", 10);
+        String[] parts = message.split("\\|", 12);
         String cmd = parts[0];
 
         if ("RES".equals(cmd) && parts.length >= 4) {
@@ -283,7 +369,7 @@ public class WaylinkSocketClient extends WebSocketClient {
             String msgId = parts[4];
             String text = decodeStr(parts[5]);
             if (onDirectMessage != null) {
-                Platform.runLater(() -> onDirectMessage.onDirectMessage(fromEmail, msgId, epoch, text, false, 0L));
+                Platform.runLater(() -> onDirectMessage.onDirectMessage(fromEmail, msgId, epoch, text, false, 0L, 0));
             }
         } else if ("PRIVATE_MSG".equals(cmd) && parts.length >= 6) {
             String fromEmail = parts[1].trim().toLowerCase();
@@ -291,8 +377,36 @@ public class WaylinkSocketClient extends WebSocketClient {
             String msgId = parts[4];
             String text = decodeStr(parts[5]);
             long expiresAtMs = parts.length >= 7 ? parseEpochOrZero(parts[6]) : 0L;
+            int effectiveTtlSec = parts.length >= 8 ? (int) parseEpochOrZero(parts[7]) : 0;
             if (onDirectMessage != null) {
-                Platform.runLater(() -> onDirectMessage.onDirectMessage(fromEmail, msgId, epoch, text, true, expiresAtMs));
+                Platform.runLater(() -> onDirectMessage.onDirectMessage(fromEmail, msgId, epoch, text, true, expiresAtMs, effectiveTtlSec));
+            }
+        } else if ("PRIVATE_ACK".equals(cmd) && parts.length >= 5) {
+            String peerEmail = parts[1].trim().toLowerCase();
+            String msgId = parts[2].trim();
+            long expiresAtMs = parseEpochOrZero(parts[3]);
+            int effectiveTtlSec = (int) parseEpochOrZero(parts[4]);
+            if (onPrivateAck != null) {
+                Platform.runLater(() -> onPrivateAck.onPrivateAck(peerEmail, msgId, expiresAtMs, effectiveTtlSec));
+            }
+        } else if ("SECRET_STATE".equals(cmd) && parts.length >= 4) {
+            String peerEmail = parts[1].trim().toLowerCase();
+            boolean active = Boolean.parseBoolean(parts[2].trim());
+            int effectiveTtlSec = (int) parseEpochOrZero(parts[3]);
+            if (onSecretState != null) {
+                Platform.runLater(() -> onSecretState.onSecretState(peerEmail, active, effectiveTtlSec > 0 ? effectiveTtlSec : 300));
+            }
+        } else if ("BLOCK_STATUS".equals(cmd) && parts.length >= 3) {
+            String peerEmail = parts[1].trim().toLowerCase();
+            boolean blockedByPeer = Boolean.parseBoolean(parts[2].trim());
+            if (onBlockStatus != null) {
+                Platform.runLater(() -> onBlockStatus.onBlockStatus(peerEmail, blockedByPeer));
+            }
+        } else if ("MEDIA_ERROR".equals(cmd) && parts.length >= 3) {
+            String msgId = parts[1].trim();
+            String reason = decodeStr(parts[2]);
+            if (onMediaError != null) {
+                Platform.runLater(() -> onMediaError.onMediaError(msgId, reason));
             }
         } else if ("PRIVATE_SEEN".equals(cmd) && parts.length >= 4) {
             String fromUser = parts[1].trim().toLowerCase();
@@ -323,25 +437,12 @@ public class WaylinkSocketClient extends WebSocketClient {
             String chatKey = toKey.startsWith("group:") ? toKey : fromEmail;
             String preview = decodeStr(parts[3]);
             if (onPin != null) Platform.runLater(() -> onPin.onPin(chatKey, preview));
-        } else if (("MEDIA".equals(cmd) || "PRIVATE_MEDIA".equals(cmd)) && parts.length >= 9) {
-            boolean isPrivateMedia = "PRIVATE_MEDIA".equals(cmd);
-            String fromEmail = parts[1].trim().toLowerCase();
-            String toKey = parts[2].trim().toLowerCase();
-            long epoch = parseEpoch(parts[3]);
-            String msgId = parts[4];
-            String mediaType = parts[5];
-            String fileName = decodeStr(parts[6]);
-            String fileSize = parts[7];
-            if (isDangerousFileName(fileName) || parts[8].length() > 24 * 1024 * 1024) {
-                return;
-            }
-            byte[] raw = gunzipBounded(Base64.getDecoder().decode(parts[8]), MAX_MEDIA_BYTES);
-            if (raw == null) return;
-            String savedPath = saveMediaBytes(fileName, raw, mediaType);
-            String chatKey = toKey.startsWith("group:") ? toKey : fromEmail;
-            if (onMedia != null && savedPath != null) {
-                Platform.runLater(() -> onMedia.onMediaReceived(chatKey, fromEmail, msgId, epoch, mediaType, fileName, fileSize, savedPath, isPrivateMedia));
-            }
+        } else if ("MEDIA_INIT".equals(cmd) && parts.length >= 11) {
+            handleIncomingMediaInit(parts);
+        } else if ("MEDIA_CHUNK".equals(cmd) && parts.length >= 5) {
+            handleIncomingMediaChunk(parts);
+        } else if ("MEDIA_FINISH".equals(cmd) && parts.length >= 3) {
+            handleIncomingMediaFinish(parts);
         } else if ("PROFILE_UPDATE".equals(cmd) && parts.length >= 7) {
             String email = parts[1].trim().toLowerCase();
             String first = decodeStr(parts[2]);
@@ -432,17 +533,143 @@ public class WaylinkSocketClient extends WebSocketClient {
         send("TYPING|" + sanitizeToken(fromEmail).toLowerCase() + "|" + sanitizeToken(toEmail).toLowerCase() + "|" + typing);
     }
 
-    public void sendMedia(String fromEmail, String toEmail, long timestamp, String msgId, String mediaType, String fileName, String fileSize, byte[] bytes) {
-        sendMedia(fromEmail, toEmail, timestamp, msgId, mediaType, fileName, fileSize, bytes, false);
+    /** Sends an already E2EE-encrypted media payload (WLE2/WLG2) in 2 MB chunks up to the strict 100 MB raw file ceiling. */
+    public void sendEncryptedMediaChunked(String fromEmail, String target, long timestamp, String msgId,
+                                          String mediaType, String fileName, long rawSizeBytes,
+                                          byte[] encryptedPayload, boolean isPrivate) {
+        if (!isOpen() || isDangerousFileName(fileName)) return;
+        if (rawSizeBytes <= 0 || rawSizeBytes > MAX_FILE_SIZE_BYTES) {
+            throw new IllegalArgumentException("File exceeds maximum allowed size of 100 MB.");
+        }
+        if (encryptedPayload == null || encryptedPayload.length > MAX_E2EE_ENVELOPE_BYTES
+            || !E2eeCrypto.hasE2eeEnvelopeMagic(encryptedPayload)) {
+            throw new SecurityException("Strict E2EE required: refusing to transmit unencrypted media.");
+        }
+
+        String normFrom = sanitizeToken(fromEmail).toLowerCase();
+        String normTarget = sanitizeToken(target).toLowerCase();
+        String safeId = sanitizeToken(msgId);
+        int totalChunks = Math.max(1, (encryptedPayload.length + CHUNK_SIZE_BYTES - 1) / CHUNK_SIZE_BYTES);
+
+        send("MEDIA_INIT|" + normFrom + "|" + normTarget + "|" + timestamp + "|" + safeId + "|"
+            + sanitizeToken(mediaType).toUpperCase() + "|" + encodeStr(fileName) + "|"
+            + rawSizeBytes + "|" + encryptedPayload.length + "|" + totalChunks + "|" + isPrivate);
+
+        for (int i = 0; i < totalChunks; i++) {
+            int start = i * CHUNK_SIZE_BYTES;
+            int end = Math.min(encryptedPayload.length, start + CHUNK_SIZE_BYTES);
+            byte[] slice = Arrays.copyOfRange(encryptedPayload, start, end);
+            send("MEDIA_CHUNK|" + normFrom + "|" + safeId + "|" + i + "|" + Base64.getEncoder().encodeToString(slice));
+        }
+
+        send("MEDIA_FINISH|" + normFrom + "|" + safeId);
     }
 
-    public void sendMedia(String fromEmail, String toEmail, long timestamp, String msgId, String mediaType, String fileName, String fileSize, byte[] bytes, boolean isPrivate) {
-        if (!isOpen() || isDangerousFileName(fileName) || bytes == null || bytes.length > MAX_MEDIA_BYTES) return;
-        byte[] gz = gzip(bytes);
-        String nameB64 = encodeStr(fileName);
-        String dataB64 = Base64.getEncoder().encodeToString(gz);
-        String cmd = isPrivate ? "PRIVATE_MEDIA" : "MEDIA";
-        send(cmd + "|" + sanitizeToken(fromEmail).toLowerCase() + "|" + sanitizeToken(toEmail).toLowerCase() + "|" + timestamp + "|" + sanitizeToken(msgId) + "|" + sanitizeToken(mediaType) + "|" + nameB64 + "|" + sanitizeToken(fileSize) + "|" + dataB64);
+    private void handleIncomingMediaInit(String[] parts) {
+        String senderEmail = parts[1].trim().toLowerCase();
+        String targetField = parts[2].trim().toLowerCase();
+        long epoch = parseEpoch(parts[3]);
+        String msgId = parts[4].trim();
+        String mediaType = parts[5].trim().toUpperCase();
+        String fileName = decodeStr(parts[6]);
+        String displaySize = decodeStr(parts[7]);
+        long encLen = parseEpochOrZero(parts[8]);
+        int totalChunks = (int) parseEpochOrZero(parts[9]);
+        boolean isPrivate = Boolean.parseBoolean(parts[10].trim());
+
+        if (isDangerousFileName(fileName) || encLen <= 0 || encLen > MAX_E2EE_ENVELOPE_BYTES
+            || totalChunks <= 0 || totalChunks > 64 || incomingMediaMap.size() >= MAX_CONCURRENT_RX_TRANSFERS) {
+            return;
+        }
+        try {
+            Path rxDir = Path.of(System.getProperty("java.io.tmpdir"), "waylink_rx");
+            Files.createDirectories(rxDir);
+            String safePrefix = msgId.replaceAll("[^a-zA-Z0-9_-]", "_");
+            if (safePrefix.length() > 40) safePrefix = safePrefix.substring(0, 40);
+            Path tmp = Files.createTempFile(rxDir, "rx_" + safePrefix + "_", ".enc");
+            String key = senderEmail + "|" + msgId;
+            IncomingMediaRx prev = incomingMediaMap.put(key, new IncomingMediaRx(
+                senderEmail, targetField, epoch, msgId, mediaType, fileName, displaySize, encLen, totalChunks, isPrivate, tmp
+            ));
+            if (prev != null) {
+                try { Files.deleteIfExists(prev.tempFile); } catch (IOException ignored) {}
+            }
+        } catch (IOException ignored) {}
+    }
+
+    private void handleIncomingMediaChunk(String[] parts) {
+        String senderEmail = parts[1].trim().toLowerCase();
+        String msgId = parts[2].trim();
+        int chunkIdx = (int) parseEpochOrZero(parts[3]);
+        String key = senderEmail + "|" + msgId;
+        IncomingMediaRx rx = incomingMediaMap.get(key);
+        if (rx == null) return;
+        try {
+            byte[] chunk = Base64.getDecoder().decode(parts[4]);
+            if (chunkIdx != rx.receivedChunks || chunkIdx < 0 || chunkIdx >= rx.totalChunks
+                || rx.receivedBytes + chunk.length > MAX_E2EE_ENVELOPE_BYTES
+                || rx.receivedBytes + chunk.length > rx.expectedEncBytes) {
+                incomingMediaMap.remove(key);
+                try { Files.deleteIfExists(rx.tempFile); } catch (IOException ignored) {}
+                return;
+            }
+            try (OutputStream out = Files.newOutputStream(rx.tempFile, StandardOpenOption.CREATE, StandardOpenOption.APPEND)) {
+                out.write(chunk);
+                rx.receivedBytes += chunk.length;
+                rx.receivedChunks++;
+            }
+        } catch (Exception e) {
+            incomingMediaMap.remove(key);
+            try { Files.deleteIfExists(rx.tempFile); } catch (IOException ignored) {}
+        }
+    }
+
+    private void handleIncomingMediaFinish(String[] parts) {
+        String senderEmail = parts[1].trim().toLowerCase();
+        String msgId = parts[2].trim();
+        String key = senderEmail + "|" + msgId;
+        IncomingMediaRx rx = incomingMediaMap.remove(key);
+        if (rx == null) return;
+
+        Thread decryptWorker = new Thread(() -> {
+            try {
+                if (rx.receivedChunks != rx.totalChunks || rx.receivedBytes != rx.expectedEncBytes) return;
+                byte[] encBytes = Files.readAllBytes(rx.tempFile);
+                String chatKey = rx.targetField.startsWith("group:") ? rx.targetField : rx.senderEmail;
+                finalizeAndDeliverEncryptedMedia(
+                    rx.senderEmail, chatKey, rx.epoch, rx.msgId, rx.mediaType, rx.fileName,
+                    rx.displaySize, rx.isPrivate, encBytes
+                );
+            } catch (Exception ignored) {
+            } finally {
+                try { Files.deleteIfExists(rx.tempFile); } catch (IOException ignored) {}
+            }
+        }, "waylink-e2ee-decrypt");
+        decryptWorker.setDaemon(true);
+        decryptWorker.start();
+    }
+
+    private void finalizeAndDeliverEncryptedMedia(String senderEmail, String chatKey, long epoch, String msgId,
+                                                  String mediaType, String fileName, String fileSize,
+                                                  boolean isPrivate, byte[] encBytes) {
+        if (encBytes == null || !E2eeCrypto.hasE2eeEnvelopeMagic(encBytes)) return;
+        java.security.PrivateKey privKey = E2eeCrypto.getActivePrivateKey();
+        if (privKey == null || onMedia == null) return; // Do NOT ack before E2EE key & UI handler are ready
+        try {
+            byte[] plaintext = E2eeCrypto.decryptEnvelope(
+                encBytes, privKey, senderEmail, chatKey, authenticatedEmail, fileName
+            );
+            if (plaintext == null || plaintext.length > MAX_FILE_SIZE_BYTES) return;
+            String savedPath = saveMediaBytes(fileName, plaintext, mediaType);
+            if (savedPath == null) return;
+            // Confirm receipt & local save so server immediately deletes offline payload from PostgreSQL
+            sendMediaAck(authenticatedEmail, msgId);
+            Platform.runLater(() -> onMedia.onMediaReceived(
+                chatKey, senderEmail, msgId, epoch, mediaType, fileName, fileSize, savedPath, isPrivate
+            ));
+        } catch (Exception ex) {
+            System.err.println("[waylink-e2ee] Failed to decrypt incoming media (" + msgId + "): " + ex.getMessage());
+        }
     }
 
     public void broadcastProfileUpdate(Models.UserProfile user) {
@@ -458,41 +685,6 @@ public class WaylinkSocketClient extends WebSocketClient {
         }
         send("PROFILE_UPDATE|" + user.email.trim().toLowerCase() + "|" + encodeStr(user.firstName) + "|" + encodeStr(user.lastName)
             + "|" + encodeStr(user.username) + "|" + encodeStr(user.bio) + "|" + avatarB64);
-    }
-
-    private byte[] gzip(byte[] raw) {
-        try (ByteArrayOutputStream bos = new ByteArrayOutputStream(); GZIPOutputStream gz = new GZIPOutputStream(bos)) {
-            gz.write(raw);
-            gz.finish();
-            return bos.toByteArray();
-        } catch (Exception e) {
-            return raw;
-        }
-    }
-
-    private byte[] gunzipBounded(byte[] gzBytes, int maxBytes) {
-        if (gzBytes == null || gzBytes.length > maxBytes) return null;
-        // SA-06: Enforce both hard max size and max decompression ratio to block gzip-bomb disk fills
-        long ratioLimit = Math.min(maxBytes, Math.max(256L * 1024L, (long) gzBytes.length * MAX_GZIP_RATIO));
-        try (ByteArrayInputStream bis = new ByteArrayInputStream(gzBytes);
-             GZIPInputStream gz = new GZIPInputStream(bis);
-             ByteArrayOutputStream bos = new ByteArrayOutputStream()) {
-            byte[] buf = new byte[8192];
-            long total = 0;
-            int read;
-            while ((read = gz.read(buf)) != -1) {
-                total += read;
-                if (total > ratioLimit || total > maxBytes) {
-                    throw new SecurityException("Decompressed payload exceeded safety bounds.");
-                }
-                bos.write(buf, 0, read);
-            }
-            return bos.toByteArray();
-        } catch (SecurityException se) {
-            return null;
-        } catch (Exception e) {
-            return gzBytes.length <= maxBytes ? gzBytes : null;
-        }
     }
 
     private long parseEpoch(String s) {
@@ -517,12 +709,17 @@ public class WaylinkSocketClient extends WebSocketClient {
     }
 
     private String saveMediaBytes(String fileName, byte[] bytes, String mediaTypeHint) {
-        if (bytes == null || bytes.length > MAX_MEDIA_BYTES || isDangerousFileName(fileName)) return null;
+        if (bytes == null || bytes.length > MAX_FILE_SIZE_BYTES || isDangerousFileName(fileName)) return null;
         return MediaStorageManager.saveMediaBytes(fileName, bytes, mediaTypeHint, true);
     }
 
     @Override
-    public void onClose(int code, String reason, boolean remote) {}
+    public void onClose(int code, String reason, boolean remote) {
+        incomingMediaMap.values().forEach(rx -> {
+            try { Files.deleteIfExists(rx.tempFile); } catch (IOException ignored) {}
+        });
+        incomingMediaMap.clear();
+    }
 
     @Override
     public void onError(Exception ex) {}

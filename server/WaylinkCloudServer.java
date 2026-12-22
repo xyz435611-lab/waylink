@@ -8,7 +8,11 @@ import server.ServerProtocol.RateLimiter;
 import server.ServerProtocol.RequestException;
 
 import java.net.InetSocketAddress;
+import java.util.ArrayDeque;
+import java.util.Deque;
+import java.util.Map;
 import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
@@ -27,6 +31,7 @@ public final class WaylinkCloudServer extends WebSocketServer {
     private final RealtimeChatHandler chat = new RealtimeChatHandler(db);
     private final RpcHandler rpc = new RpcHandler(db, chat);
     private final RateLimiter frameLimiter = new RateLimiter();
+    private final Map<WebSocket, SerialSocketQueue> mediaQueues = new ConcurrentHashMap<>();
     private final ThreadPoolExecutor workExecutor = new ThreadPoolExecutor(
         4, 12, 60L, TimeUnit.SECONDS,
         new ArrayBlockingQueue<>(128),
@@ -58,7 +63,7 @@ public final class WaylinkCloudServer extends WebSocketServer {
             t.setDaemon(true);
             return t;
         });
-        cleanupScheduler.scheduleAtFixedRate(server.chat::purgeExpiredSecretMessages, 15, 30, TimeUnit.SECONDS);
+        cleanupScheduler.scheduleAtFixedRate(server.chat::purgeExpiredData, 15, 30, TimeUnit.SECONDS);
         System.out.println("[waylink-cloud] Listening on 0.0.0.0:" + port);
     }
 
@@ -69,6 +74,7 @@ public final class WaylinkCloudServer extends WebSocketServer {
 
     @Override
     public void onClose(WebSocket socket, int code, String reason, boolean remote) {
+        mediaQueues.remove(socket);
         chat.unbindSocket(socket, true);
         clearClientIp(socket);
     }
@@ -91,7 +97,13 @@ public final class WaylinkCloudServer extends WebSocketServer {
         }
 
         try {
-            workExecutor.execute(() -> processFrame(socket, frame));
+            String cmd = frame.command();
+            if ("MEDIA_INIT".equals(cmd) || "MEDIA_CHUNK".equals(cmd) || "MEDIA_FINISH".equals(cmd)) {
+                mediaQueues.computeIfAbsent(socket, k -> new SerialSocketQueue())
+                    .submit(() -> processFrame(socket, frame));
+            } else {
+                workExecutor.execute(() -> processFrame(socket, frame));
+            }
         } catch (RejectedExecutionException busy) {
             if ("REQ".equals(frame.command()) && frame.size() >= 2) {
                 sendError(socket, frame.raw(1), "Server busy. Please try again shortly.");
@@ -102,20 +114,24 @@ public final class WaylinkCloudServer extends WebSocketServer {
     private void processFrame(WebSocket socket, Frame frame) {
         try {
             switch (frame.command()) {
-                case "AUTH"          -> chat.handleAuth(socket, frame);
-                case "GET_ONLINE"    -> chat.sendPresenceTo(socket);
-                case "MSG"           -> chat.handleDirectMessage(socket, frame);
-                case "MSG_STATUS"    -> chat.handleMessageStatus(socket, frame);
-                case "PRIVATE_MSG"   -> chat.handlePrivateMessage(socket, frame);
-                case "PRIVATE_SEEN"  -> chat.handlePrivateSeen(socket, frame);
-                case "PRIVATE_MEDIA" -> chat.handleMedia(socket, frame, true);
-                case "GROUP_MSG"     -> chat.handleGroupMessage(socket, frame);
-                case "MEDIA"         -> chat.handleMedia(socket, frame, false);
-                case "TYPING"        -> chat.handleTyping(socket, frame);
-                case "PIN_MSG"       -> chat.handlePin(socket, frame);
-                case "RTC_SIGNAL"    -> chat.handleRtcSignal(socket, frame);
-                case "REQ"           -> { if (frame.size() >= 3) rpc.dispatch(socket, frame); }
-                default              -> { /* Ignore unsupported or untrusted frame commands */ }
+                case "AUTH"                -> chat.handleAuth(socket, frame);
+                case "GET_ONLINE"          -> chat.sendPresenceTo(socket);
+                case "MSG"                 -> chat.handleDirectMessage(socket, frame);
+                case "MSG_STATUS"          -> chat.handleMessageStatus(socket, frame);
+                case "PRIVATE_MSG"         -> chat.handlePrivateMessage(socket, frame);
+                case "PRIVATE_SEEN"        -> chat.handlePrivateSeen(socket, frame);
+                case "SECRET_STATE"        -> chat.handleSecretState(socket, frame);
+                case "GROUP_MSG"           -> chat.handleGroupMessage(socket, frame);
+                case "MEDIA_INIT"          -> chat.handleMediaInit(socket, frame);
+                case "MEDIA_CHUNK"         -> chat.handleMediaChunk(socket, frame);
+                case "MEDIA_FINISH"        -> chat.handleMediaFinish(socket, frame);
+                case "MEDIA_ACK"           -> chat.handleMediaAck(socket, frame);
+                case "FETCH_PENDING_MEDIA" -> chat.deliverPendingMediaTo(socket);
+                case "TYPING"              -> chat.handleTyping(socket, frame);
+                case "PIN_MSG"             -> chat.handlePin(socket, frame);
+                case "RTC_SIGNAL"          -> chat.handleRtcSignal(socket, frame);
+                case "REQ"                 -> { if (frame.size() >= 3) rpc.dispatch(socket, frame); }
+                default                    -> { /* Ignore unsupported or untrusted frame commands */ }
             }
         } catch (RequestException invalid) {
             if ("REQ".equals(frame.command()) && frame.size() >= 2) {
@@ -134,5 +150,38 @@ public final class WaylinkCloudServer extends WebSocketServer {
     @Override
     public void onStart() {
         System.out.println("[waylink-cloud] WebSocket server started.");
+    }
+
+    /** Preserves exact TCP/WebSocket arrival order per socket for chunked MEDIA_INIT -> MEDIA_CHUNK -> MEDIA_FINISH frames. */
+    private final class SerialSocketQueue {
+        private final Deque<Runnable> queue = new ArrayDeque<>();
+        private boolean running = false;
+
+        synchronized void submit(Runnable task) {
+            if (queue.size() >= 96) throw new RejectedExecutionException("Media queue full");
+            queue.addLast(task);
+            if (!running) {
+                running = true;
+                scheduleNext();
+            }
+        }
+
+        private void scheduleNext() {
+            workExecutor.execute(() -> {
+                while (true) {
+                    Runnable next;
+                    synchronized (this) {
+                        next = queue.pollFirst();
+                        if (next == null) {
+                            running = false;
+                            return;
+                        }
+                    }
+                    try {
+                        next.run();
+                    } catch (Throwable ignored) {}
+                }
+            });
+        }
     }
 }

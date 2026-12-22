@@ -149,6 +149,7 @@ final class ServerDatabase {
             st.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS verification_purpose VARCHAR(24) DEFAULT ''");
             st.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS login_challenge_hash VARCHAR(128)");
             st.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS login_challenge_expires_at TIMESTAMP");
+            st.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS e2ee_public_key TEXT DEFAULT ''");
 
             st.execute("""
                 CREATE TABLE IF NOT EXISTS user_sessions (
@@ -272,6 +273,35 @@ final class ServerDatabase {
             st.execute("CREATE INDEX IF NOT EXISTS idx_secret_messages_pair ON secret_messages (sender_email, recipient_email, id)");
             st.execute("CREATE INDEX IF NOT EXISTS idx_secret_messages_expires ON secret_messages (expires_at)");
             st.execute("ALTER TABLE secret_messages ADD COLUMN IF NOT EXISTS edited BOOLEAN DEFAULT FALSE");
+
+            st.execute("""
+                CREATE TABLE IF NOT EXISTS secret_chat_sessions (
+                    pair_key VARCHAR(512) PRIMARY KEY,
+                    user_a VARCHAR(255) NOT NULL,
+                    user_b VARCHAR(255) NOT NULL,
+                    active BOOLEAN DEFAULT FALSE,
+                    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                )
+            """);
+
+            st.execute("""
+                CREATE TABLE IF NOT EXISTS pending_media_queue (
+                    id BIGSERIAL PRIMARY KEY,
+                    msg_id VARCHAR(64) NOT NULL,
+                    sender_email VARCHAR(255) NOT NULL,
+                    recipient_email VARCHAR(255) NOT NULL,
+                    chat_key VARCHAR(255) NOT NULL,
+                    media_type VARCHAR(20) NOT NULL,
+                    file_name VARCHAR(255) NOT NULL,
+                    file_size VARCHAR(50) NOT NULL,
+                    sent_epoch BIGINT NOT NULL,
+                    is_private BOOLEAN DEFAULT FALSE,
+                    encrypted_payload BYTEA NOT NULL,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                )
+            """);
+            st.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_pending_media_msg_recip ON pending_media_queue (msg_id, recipient_email)");
+            st.execute("CREATE INDEX IF NOT EXISTS idx_pending_media_recip ON pending_media_queue (recipient_email, id)");
 
             st.execute("""
                 DO $$ BEGIN

@@ -40,7 +40,7 @@ public final class MediaStorageManager {
         ".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx", ".txt", ".csv", ".rtf", ".odt", ".md"
     );
 
-    private static final long MAX_MEDIA_CACHE_BYTES = 500L * 1024 * 1024; // 500 MB
+    private static final long MAX_MEDIA_CACHE_BYTES = 1024L * 1024 * 1024; // 1 GB local cache cap (supports 100 MB files)
     private static final Path CONFIG_DIR = Path.of(System.getProperty("user.home", "."), ".waylink");
     private static final Path CONFIG_FILE = CONFIG_DIR.resolve("storage_config.properties");
 

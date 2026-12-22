@@ -240,6 +240,20 @@ public final class SessionStore {
         }
     }
 
+    static void restrictPathOwnerOnly(Path path) {
+        restrictPermissions(path);
+    }
+
+    static byte[] protectKeyMaterial(byte[] plaintext) {
+        byte[] wrapped = dpapiProtect(plaintext);
+        return wrapped != null ? wrapped : plaintext;
+    }
+
+    static byte[] unprotectKeyMaterial(byte[] stored) {
+        byte[] unwrapped = dpapiUnprotect(stored);
+        return unwrapped != null ? unwrapped : stored;
+    }
+
     private static void saveKeyFile(byte[] rawSeed) throws IOException {
         byte[] wrapped = dpapiProtect(rawSeed);
         Files.write(KEY_FILE, wrapped != null ? wrapped : rawSeed);

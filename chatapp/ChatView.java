@@ -100,21 +100,77 @@ public final class ChatView extends BorderPane {
 
     public void setSecretChatTtlSec(int ttlSec) {
         this.secretChatTtlSec = ttlSec > 0 ? ttlSec : 300;
-        if (activeThread != null && activeThread.privateMode && !showingNewChatPicker) {
-            rightPane.getChildren().setAll(buildConversationPane(activeThread));
+        if (activeThread != null && !activeThread.contact.isGroup && activeThread.privateMode && !showingNewChatPicker) {
+            syncSecretStateAsync(activeThread);
         }
     }
 
     private static String formatSecretTimerLabel(int seconds) {
         return switch (seconds) {
-            case 300 -> "5 min";
-            case 600 -> "10 min";
-            case 1800 -> "30 min";
+            case 300 -> "5 mins";
+            case 600 -> "10 mins";
+            case 1800 -> "30 mins";
             case 10800 -> "3 hours";
             case 21600 -> "6 hours";
             case 86400 -> "1 day";
-            default -> Math.max(1, seconds / 60) + " min";
+            default -> {
+                int mins = Math.max(1, seconds / 60);
+                yield mins == 1 ? "1 min" : (mins + " mins");
+            }
         };
+    }
+
+    private static String formatAtUsername(Models.Contact contact) {
+        if (contact == null) return "@user";
+        String raw = (contact.username != null && !contact.username.isBlank())
+            ? contact.username.trim()
+            : contact.getDisplayName().replaceAll("\\s+", "");
+        if (raw.isEmpty()) raw = "user";
+        return raw.startsWith("@") ? raw : ("@" + raw);
+    }
+
+    private void showAlert(Alert.AlertType type, String title, String header, String content) {
+        Alert a = new Alert(type, content, ButtonType.OK);
+        if (title != null) a.setTitle(title);
+        a.setHeaderText(header);
+        ThemeHelper.styleDialog(a, darkMode);
+        a.showAndWait();
+    }
+
+    private HBox buildTopNoticeBanner(String iconPath, String text, Node trailingAction) {
+        Label lbl = new Label(text);
+        lbl.setStyle("-fx-text-fill: #E9D5FF; -fx-font-size: 12px;");
+        HBox bar = new HBox(10, Icons.svg(iconPath, 14, Color.web("#27E85A")), lbl);
+        if (trailingAction != null) {
+            Region spacer = new Region();
+            HBox.setHgrow(spacer, Priority.ALWAYS);
+            bar.getChildren().addAll(spacer, trailingAction);
+        }
+        bar.getStyleClass().add("private-banner");
+        bar.setAlignment(Pos.CENTER_LEFT);
+        return bar;
+    }
+
+    private ListView<Models.Contact> createContactListView(List<Models.Contact> items) {
+        ListView<Models.Contact> listView = new ListView<>();
+        listView.getItems().addAll(items);
+        if (!items.isEmpty()) listView.getSelectionModel().selectFirst();
+        listView.setPrefHeight(220);
+        listView.setCellFactory(lv -> new ListCell<>() {
+            @Override
+            protected void updateItem(Models.Contact item, boolean empty) {
+                super.updateItem(item, empty);
+                if (empty || item == null) {
+                    setText(null);
+                    setGraphic(null);
+                } else {
+                    setText(null);
+                    setGraphic(Icons.personRow(item, 32, null));
+                    setPadding(new Insets(6, 10, 6, 10));
+                }
+            }
+        });
+        return listView;
     }
 
     private static void configureIconButton(Button btn) {
@@ -241,18 +297,48 @@ public final class ChatView extends BorderPane {
 
     private void loadSecretMessagesAsync(Models.ChatThread thread) {
         if (thread == null || thread.contact.isGroup) return;
-        new Thread(() -> {
-            int ttl = CloudSession.getSecretChatTimerSeconds();
+        Thread t = new Thread(() -> {
+            CloudSession.SecretChatState st = CloudSession.getSecretChatState(thread.contact.id);
             List<Models.Message> loaded = CloudSession.loadSecretMessages(currentUserEmail, thread.contact.id);
             Platform.runLater(() -> {
-                this.secretChatTtlSec = ttl;
+                thread.effectiveSecretTtlSec = st.effectiveTtlSec() > 0 ? st.effectiveTtlSec() : secretChatTtlSec;
                 thread.secretMessages.clear();
                 thread.secretMessages.addAll(loaded);
                 if (activeThread == thread && thread.privateMode && !showingNewChatPicker) {
                     rightPane.getChildren().setAll(buildConversationPane(thread));
                 }
             });
-        }).start();
+        }, "waylink-load-secret");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    private void syncSecretStateAsync(Models.ChatThread thread) {
+        if (thread == null || thread.contact.isGroup) return;
+        Thread t = new Thread(() -> {
+            CloudSession.SecretChatState st = CloudSession.getSecretChatState(thread.contact.id);
+            List<Models.Message> secretMsgs = st.active()
+                ? CloudSession.loadSecretMessages(currentUserEmail, thread.contact.id)
+                : null;
+            Platform.runLater(() -> {
+                boolean modeChanged = thread.privateMode != st.active();
+                boolean ttlChanged = thread.effectiveSecretTtlSec != st.effectiveTtlSec();
+                thread.effectiveSecretTtlSec = st.effectiveTtlSec();
+                thread.privateMode = st.active();
+                if (secretMsgs != null) {
+                    thread.secretMessages.clear();
+                    thread.secretMessages.addAll(secretMsgs);
+                }
+                if (modeChanged || ttlChanged || secretMsgs != null) {
+                    refreshRecentChats();
+                    if (activeThread == thread && !showingNewChatPicker) {
+                        rightPane.getChildren().setAll(buildConversationPane(thread));
+                    }
+                }
+            });
+        }, "waylink-sync-secret");
+        t.setDaemon(true);
+        t.start();
     }
 
     public void setSocketClient(WaylinkSocketClient socketClient) {
@@ -331,17 +417,118 @@ public final class ChatView extends BorderPane {
         }
     }
 
+    /**
+     * Marks a Secret Chat message as READ in-place when seen by the peer.
+     * Never deletes the sender's message on seen; messages persist for the full agreed lifetime.
+     */
     public void handlePrivateSeen(String fromUser, String msgId) {
+        Models.Message updated = null;
         for (Models.ChatThread t : threads) {
             if (t.contact.id.equalsIgnoreCase(fromUser)) {
-                t.secretMessages.removeIf(m -> msgId.equals(m.msgId));
-                t.messages.removeIf(m -> m.isPrivate && msgId.equals(m.msgId));
+                for (Models.Message m : t.secretMessages) {
+                    if (msgId != null && msgId.equals(m.msgId)) {
+                        m.status = Models.DeliveryStatus.READ;
+                        updated = m;
+                    }
+                }
+            }
+        }
+        if (updated != null && msgId != null && !showingNewChatPicker
+            && activeThread != null && activeThread.contact.id.equalsIgnoreCase(fromUser)) {
+            Label timeLbl = timeLabelByMsgId.get(msgId);
+            if (timeLbl != null) {
+                applyTimeLabelFormat(timeLbl, updated);
+            }
+        }
+    }
+
+    /** Updates authoritative expiration timestamp and negotiated max(timerA, timerB) lifetime for an outgoing secret message. */
+    public void handlePrivateAck(String peerEmail, String msgId, long expiresAtMs, int effectiveTtlSec) {
+        Models.ChatThread matched = null;
+        boolean ttlChanged = false;
+        for (Models.ChatThread t : threads) {
+            if (t.contact.id.equalsIgnoreCase(peerEmail)) {
+                matched = t;
+                if (effectiveTtlSec > 0 && t.effectiveSecretTtlSec != effectiveTtlSec) {
+                    t.effectiveSecretTtlSec = effectiveTtlSec;
+                    ttlChanged = true;
+                }
+                for (Models.Message m : t.secretMessages) {
+                    if (msgId != null && msgId.equals(m.msgId) && expiresAtMs > 0) {
+                        m.expiresAtEpochMs = expiresAtMs;
+                    }
+                }
+            }
+        }
+        if (ttlChanged && matched != null && matched == activeThread && matched.privateMode && !showingNewChatPicker) {
+            rightPane.getChildren().setAll(buildConversationPane(matched));
+        }
+    }
+
+    /** Synchronizes Secret Chat ON/OFF toggle and negotiated max-duration lifetime across both participants in real time. */
+    public void handleRemoteSecretState(String peerEmail, boolean active, int effectiveTtlSec) {
+        if (peerEmail == null || peerEmail.isBlank()) return;
+        Models.ChatThread thread = threads.stream()
+            .filter(t -> t.contact.id.equalsIgnoreCase(peerEmail))
+            .findFirst()
+            .orElse(null);
+        if (thread == null && active) {
+            thread = findOrCreateThreadForSender(peerEmail);
+        }
+        if (thread == null) return;
+
+        int resolvedTtl = effectiveTtlSec > 0 ? effectiveTtlSec : Math.max(thread.effectiveSecretTtlSec, secretChatTtlSec);
+        boolean changed = (thread.privateMode != active) || (thread.effectiveSecretTtlSec != resolvedTtl);
+        thread.effectiveSecretTtlSec = resolvedTtl;
+        thread.privateMode = active;
+
+        if (active) {
+            loadSecretMessagesAsync(thread);
+        }
+        if (changed) {
+            refreshRecentChats();
+            if (!showingNewChatPicker && activeThread == thread) {
+                rightPane.getChildren().setAll(buildConversationPane(thread));
+            }
+        }
+    }
+
+    /** Updates live blocked-by-peer status banner and disabled composer when another user blocks/unblocks us. */
+    public void handleRemoteBlockStatus(String peerEmail, boolean blockedByPeer) {
+        if (peerEmail == null || peerEmail.isBlank()) return;
+        for (Models.Contact c : contacts) {
+            if (c.id.equalsIgnoreCase(peerEmail)) {
+                c.blockedByPeer = blockedByPeer;
+                if (blockedByPeer) {
+                    c.online = false;
+                    c.typing = false;
+                    c.status = "offline";
+                }
+            }
+        }
+        for (Models.ChatThread t : threads) {
+            if (t.contact.id.equalsIgnoreCase(peerEmail)) {
+                t.contact.blockedByPeer = blockedByPeer;
             }
         }
         refreshRecentChats();
-        if (!showingNewChatPicker && activeThread != null && activeThread.contact.id.equalsIgnoreCase(fromUser)) {
-            removeBubbleInPlace(msgId);
+        if (!showingNewChatPicker && activeThread != null && activeThread.contact.id.equalsIgnoreCase(peerEmail)) {
+            rightPane.getChildren().setAll(buildConversationPane(activeThread));
         }
+    }
+
+    /** Removes a server-rejected optimistic media bubble and displays the error to the user. */
+    public void handleMediaError(String msgId, String reason) {
+        if (msgId != null && !msgId.isBlank()) {
+            for (Models.ChatThread t : threads) {
+                t.messages.removeIf(m -> msgId.equals(m.msgId));
+                t.secretMessages.removeIf(m -> msgId.equals(m.msgId));
+            }
+            removeBubbleInPlace(msgId);
+            refreshRecentChats();
+        }
+        showAlert(Alert.AlertType.ERROR, "Media Transfer Error", "Could Not Send File",
+            (reason == null || reason.isBlank()) ? "Media upload was rejected by the server." : reason);
     }
 
     public void handleRemotePin(String chatKey, String previewText) {
@@ -513,20 +700,27 @@ public final class ChatView extends BorderPane {
         new Thread(() -> CloudSession.deleteMessage(msgId, peerId, isPrivate), "waylink-delete-msg").start();
     }
 
-    public void receiveDirectMessage(String fromEmail, String msgId, long timestamp, String text, boolean isPrivate) {
-        receiveDirectMessage(fromEmail, msgId, timestamp, text, isPrivate, 0L);
-    }
-
-    public void receiveDirectMessage(String fromEmail, String msgId, long timestamp, String text, boolean isPrivate, long expiresAtMs) {
+    public void receiveDirectMessage(String fromEmail, String msgId, long timestamp, String text,
+                                     boolean isPrivate, long expiresAtMs, int effectiveTtlSec) {
         Models.ChatThread targetThread = findOrCreateThreadForSender(fromEmail);
         targetThread.contact.typing = false;
         Models.Message incoming = new Models.Message(msgId, "", timestamp, false, Models.DeliveryStatus.READ);
         Models.Message.decodeWireBody(text, incoming);
         incoming.isPrivate = isPrivate;
         if (isPrivate) {
-            incoming.expiresAtEpochMs = expiresAtMs > 0 ? expiresAtMs : (System.currentTimeMillis() + secretChatTtlSec * 1000L);
+            int ttl = effectiveTtlSec > 0 ? effectiveTtlSec : Math.max(targetThread.effectiveSecretTtlSec, secretChatTtlSec);
+            boolean modeOrTtlChanged = !targetThread.privateMode || targetThread.effectiveSecretTtlSec != ttl;
+            targetThread.effectiveSecretTtlSec = ttl;
+            incoming.expiresAtEpochMs = expiresAtMs > 0 ? expiresAtMs : (System.currentTimeMillis() + ttl * 1000L);
             targetThread.privateMode = true;
             targetThread.secretMessages.add(incoming);
+            if (modeOrTtlChanged && !showingNewChatPicker && activeThread == targetThread) {
+                // Rebuild conversation pane so both users automatically enter Secret Chat with the negotiated max timer banner
+                rightPane.getChildren().setAll(buildConversationPane(targetThread));
+                markMessageSeen(targetThread, incoming, fromEmail);
+                refreshRecentChats();
+                return;
+            }
         } else {
             targetThread.messages.add(incoming);
         }
@@ -557,21 +751,41 @@ public final class ChatView extends BorderPane {
     }
 
     public void receiveMediaMessage(String chatKey, String fromEmail, String msgId, long timestamp, String mediaType,
-                                    String fileName, String fileSize, String savedPath) {
-        receiveMediaMessage(chatKey, fromEmail, msgId, timestamp, mediaType, fileName, fileSize, savedPath, false);
-    }
-
-    public void receiveMediaMessage(String chatKey, String fromEmail, String msgId, long timestamp, String mediaType,
                                     String fileName, String fileSize, String savedPath, boolean isPrivate) {
         Models.ChatThread targetThread = findOrCreateThreadForSender(chatKey);
         targetThread.contact.typing = false;
+
+        // Deduplicate against offline metadata row already loaded via CloudSession.loadMessages
+        List<Models.Message> targetList = isPrivate ? targetThread.secretMessages : targetThread.messages;
+        if (msgId != null && !msgId.isBlank()) {
+            for (Models.Message existing : targetList) {
+                if (msgId.equals(existing.msgId)) {
+                    existing.attachmentPath = savedPath;
+                    if (fileSize != null && !fileSize.isBlank()) existing.attachmentSize = fileSize;
+                    if (!showingNewChatPicker && activeThread == targetThread && targetThread.privateMode == isPrivate) {
+                        replaceBubbleInPlace(existing, targetThread);
+                    }
+                    refreshRecentChats();
+                    return;
+                }
+            }
+        }
+
         Models.Message incoming = Models.Message.media(msgId, mediaType, fileName, fileSize, savedPath, timestamp, false, Models.DeliveryStatus.READ, Color.web("#6415D5"));
         incoming.senderName = fromEmail;
         incoming.isPrivate = isPrivate;
         if (isPrivate) {
-            incoming.expiresAtEpochMs = System.currentTimeMillis() + (secretChatTtlSec * 1000L);
+            int ttl = Math.max(targetThread.effectiveSecretTtlSec, secretChatTtlSec);
+            boolean modeChanged = !targetThread.privateMode;
+            incoming.expiresAtEpochMs = System.currentTimeMillis() + (ttl * 1000L);
             targetThread.privateMode = true;
             targetThread.secretMessages.add(incoming);
+            if (modeChanged && !showingNewChatPicker && activeThread == targetThread) {
+                rightPane.getChildren().setAll(buildConversationPane(targetThread));
+                markMessageSeen(targetThread, incoming, fromEmail);
+                refreshRecentChats();
+                return;
+            }
         } else {
             targetThread.messages.add(incoming);
         }
@@ -609,7 +823,8 @@ public final class ChatView extends BorderPane {
 
     private void deliverIncomingToUi(Models.ChatThread targetThread, Models.Message incoming, String senderEmail) {
         if (incoming.isPrivate && incoming.expiresAtEpochMs <= 0) {
-            incoming.expiresAtEpochMs = System.currentTimeMillis() + (secretChatTtlSec * 1000L);
+            int ttl = Math.max(targetThread.effectiveSecretTtlSec, secretChatTtlSec);
+            incoming.expiresAtEpochMs = System.currentTimeMillis() + (ttl * 1000L);
         }
         if (!showingNewChatPicker && activeThread == targetThread && activeMessagesBox != null
             && targetThread.privateMode == incoming.isPrivate) {
@@ -664,16 +879,21 @@ public final class ChatView extends BorderPane {
             found = new Models.ChatThread(contact, 0, history);
             threads.add(0, found);
         }
-        found.privateMode = secretMode;
         showingNewChatPicker = false;
-        selectThread(found);
-        if (secretMode) {
+        if (secretMode && !contact.isGroup && !contact.blocked && !contact.blockedByPeer) {
+            found.privateMode = true;
+            if (socketClient != null && socketClient.isOpen()) {
+                socketClient.sendSecretState(currentUserEmail, contact.id, true);
+            }
+            selectThread(found, false);
             loadSecretMessagesAsync(found);
+        } else {
+            selectThread(found, true);
         }
     }
 
     public void shareContactTo(Models.Contact sharedContact, Models.Contact recipient) {
-        if (sharedContact == null || recipient == null) return;
+        if (sharedContact == null || recipient == null || recipient.blocked || recipient.blockedByPeer) return;
         openChatWithContact(recipient, false);
         StringBuilder sb = new StringBuilder("Shared Contact: ").append(sharedContact.getDisplayName());
         String uname = sharedContact.username == null ? "" : sharedContact.username.trim();
@@ -911,6 +1131,10 @@ public final class ChatView extends BorderPane {
     }
 
     private void selectThread(Models.ChatThread thread) {
+        selectThread(thread, true);
+    }
+
+    private void selectThread(Models.ChatThread thread, boolean syncSecretFromServer) {
         stopActiveAudioAndRec();
         this.activeThread = thread;
         thread.unreadCount = 0;
@@ -920,6 +1144,9 @@ public final class ChatView extends BorderPane {
         }
         refreshRecentChats();
         rightPane.getChildren().setAll(buildConversationPane(thread));
+        if (syncSecretFromServer && !thread.contact.isGroup) {
+            syncSecretStateAsync(thread);
+        }
     }
 
     private void stopActiveAudioAndRec() {
@@ -1163,7 +1390,8 @@ public final class ChatView extends BorderPane {
             if (!thread.contact.isGroup) onOpenContactInfo.accept(thread.contact);
         });
 
-        // Secret chat toggle (only 1-to-1)
+        // Secret chat toggle (only 1-to-1, synchronized with peer)
+        boolean composerLocked = thread.contact.blocked || thread.contact.blockedByPeer;
         Button privateBtn = new Button();
         privateBtn.setGraphic(Icons.svg(Icons.LOCK, 18, thread.privateMode ? Color.web("#27E85A") : Color.web("#8E92A4")));
         privateBtn.getStyleClass().add("icon-btn");
@@ -1171,8 +1399,13 @@ public final class ChatView extends BorderPane {
         privateBtn.setTooltip(new Tooltip(thread.privateMode ? "Exit Secret Chat" : "Secret Chat"));
         privateBtn.setVisible(!thread.contact.isGroup);
         privateBtn.setManaged(!thread.contact.isGroup);
+        privateBtn.setDisable(composerLocked);
         privateBtn.setOnAction(e -> {
+            if (composerLocked) return;
             thread.privateMode = !thread.privateMode;
+            if (socketClient != null && socketClient.isOpen()) {
+                socketClient.sendSecretState(currentUserEmail, thread.contact.id, thread.privateMode);
+            }
             rightPane.getChildren().setAll(buildConversationPane(thread));
             refreshRecentChats();
             if (thread.privateMode) {
@@ -1256,24 +1489,29 @@ public final class ChatView extends BorderPane {
             topStack.getChildren().add(bBar);
         }
 
-        if (thread.privateMode) {
-            Label pLbl = new Label("Secret Chat Active — Isolated session, messages auto-delete after " + formatSecretTimerLabel(secretChatTtlSec) + ".");
-            pLbl.setStyle("-fx-text-fill: #E9D5FF; -fx-font-size: 12px;");
-            Region pSpacer = new Region();
-            HBox.setHgrow(pSpacer, Priority.ALWAYS);
+        if (thread.contact.blockedByPeer && !thread.contact.isGroup) {
+            topStack.getChildren().add(buildTopNoticeBanner(Icons.BLOCK, "You are blocked by " + formatAtUsername(thread.contact), null));
+        }
+
+        if (thread.privateMode && !thread.contact.isGroup) {
+            int negotiatedTtl = thread.effectiveSecretTtlSec > 0 ? thread.effectiveSecretTtlSec : secretChatTtlSec;
             Button exitSecretBtn = new Button("Exit Secret Chat");
             exitSecretBtn.getStyleClass().add("secondary-btn");
             configureIconButton(exitSecretBtn);
             exitSecretBtn.setStyle("-fx-font-size: 11px; -fx-padding: 3 10 3 10;");
             exitSecretBtn.setOnAction(e -> {
                 thread.privateMode = false;
+                if (socketClient != null && socketClient.isOpen()) {
+                    socketClient.sendSecretState(currentUserEmail, thread.contact.id, false);
+                }
                 rightPane.getChildren().setAll(buildConversationPane(thread));
                 refreshRecentChats();
             });
-            HBox pBar = new HBox(10, Icons.svg(Icons.LOCK, 14, Color.web("#27E85A")), pLbl, pSpacer, exitSecretBtn);
-            pBar.getStyleClass().add("private-banner");
-            pBar.setAlignment(Pos.CENTER_LEFT);
-            topStack.getChildren().add(pBar);
+            topStack.getChildren().add(buildTopNoticeBanner(
+                Icons.LOCK,
+                "The time for the secret chat lifetime is " + formatSecretTimerLabel(negotiatedTtl),
+                exitSecretBtn
+            ));
         }
 
         String activePinnedPreview = thread.privateMode ? thread.secretPinnedPreview : thread.pinnedPreview;
@@ -1363,6 +1601,7 @@ public final class ChatView extends BorderPane {
         messagesBox.setPadding(new Insets(14, 16, 14, 16));
         ScrollPane msgScroll = new ScrollPane(messagesBox);
         msgScroll.setFitToWidth(true);
+        msgScroll.setFocusTraversable(false);
         msgScroll.getStyleClass().add("chat-canvas");
         this.activeMessagesBox = messagesBox;
         this.activeMsgScroll = msgScroll;
@@ -1455,7 +1694,9 @@ public final class ChatView extends BorderPane {
         javafx.scene.text.Font inputFont = javafx.scene.text.Font.font("Segoe UI", 14);
         TextField input = new TextField();
         input.setFont(inputFont);
-        input.setPromptText(thread.privateMode ? "Secret message..." : "Message");
+        input.setPromptText(thread.contact.blockedByPeer
+            ? ("You are blocked by " + formatAtUsername(thread.contact))
+            : (thread.privateMode ? "Secret message..." : "Message"));
         input.getStyleClass().add("composer-input");
         input.setStyle("-fx-padding: 4 8 4 8;");
 
@@ -1529,6 +1770,55 @@ public final class ChatView extends BorderPane {
         inputMenu.getItems().addAll(miCut, miCopy, miPaste, new SeparatorMenuItem(), miAll);
         input.setContextMenu(inputMenu);
 
+        // Reliable Windows clipboard shortcuts (Ctrl+C/X/V/A) in Normal & Secret Chat + strict Tab/shortcut focus lock
+        input.addEventFilter(javafx.scene.input.KeyEvent.KEY_PRESSED, ev -> {
+            javafx.scene.input.KeyCode code = ev.getCode();
+            if (code == javafx.scene.input.KeyCode.TAB) {
+                ev.consume();
+                return;
+            }
+            if (ev.isAltDown() || code.isFunctionKey()) {
+                ev.consume();
+                return;
+            }
+            if (ev.isShortcutDown()) {
+                switch (code) {
+                    case C -> {
+                        input.copy();
+                        ev.consume();
+                    }
+                    case X -> {
+                        input.cut();
+                        syncEmojiOverlay.run();
+                        ev.consume();
+                    }
+                    case V -> {
+                        input.paste();
+                        syncEmojiOverlay.run();
+                        ev.consume();
+                    }
+                    case A -> {
+                        input.selectAll();
+                        ev.consume();
+                    }
+                    case Z, Y, LEFT, RIGHT, HOME, END, BACK_SPACE, DELETE -> {
+                        // Allow standard text editing & caret navigation inside the composer
+                    }
+                    default -> ev.consume();
+                }
+            }
+        });
+
+        // Prevent Tab / Shift+Tab anywhere inside the active conversation pane from stealing focus away from composer
+        pane.addEventFilter(javafx.scene.input.KeyEvent.KEY_PRESSED, ev -> {
+            if (ev.getCode() == javafx.scene.input.KeyCode.TAB) {
+                ev.consume();
+                if (!composerLocked && !input.isFocused()) {
+                    input.requestFocus();
+                }
+            }
+        });
+
         Button emojiBtn = new Button();
         emojiBtn.setGraphic(Icons.svg(Icons.EMOJI, 20, Color.web("#8E92A4")));
         emojiBtn.getStyleClass().add("icon-btn");
@@ -1553,7 +1843,12 @@ public final class ChatView extends BorderPane {
         HBox normalComposer = new HBox(10, attachBtn, inputWrap, actionBtn);
         normalComposer.getStyleClass().add("composer-bar");
         normalComposer.setAlignment(Pos.CENTER);
-        normalComposer.setDisable(thread.contact.blocked);
+        normalComposer.setDisable(composerLocked);
+        normalComposer.setOpacity(composerLocked ? 0.45 : 1.0);
+        input.setDisable(composerLocked);
+        attachBtn.setDisable(composerLocked);
+        emojiBtn.setDisable(composerLocked);
+        actionBtn.setDisable(composerLocked);
 
         // Live Voice Recording Bar: indicator/play-pause preview + timer + waveform + Stop + discard + global send icon
         Circle recDot = new Circle(5, Color.web("#FF453A"));
@@ -1770,7 +2065,8 @@ public final class ChatView extends BorderPane {
                 outgoing.replyToPreview = snippet.length() > 80 ? snippet.substring(0, 77) + "..." : snippet;
             }
             if (thread.privateMode) {
-                outgoing.expiresAtEpochMs = now + (secretChatTtlSec * 1000L);
+                int effTtl = Math.max(thread.effectiveSecretTtlSec, secretChatTtlSec);
+                outgoing.expiresAtEpochMs = now + (effTtl * 1000L);
                 thread.secretMessages.add(outgoing);
             } else {
                 thread.messages.add(outgoing);
@@ -1824,7 +2120,7 @@ public final class ChatView extends BorderPane {
         };
 
         this.activeEditHandler = targetMsg -> {
-            if (targetMsg == null || !targetMsg.outgoing || (targetMsg.mediaType != null && !targetMsg.mediaType.isBlank())) return;
+            if (composerLocked || targetMsg == null || !targetMsg.outgoing || (targetMsg.mediaType != null && !targetMsg.mediaType.isBlank())) return;
             replyingTo[0] = null;
             editingMsg[0] = targetMsg;
             String orig = targetMsg.text == null ? "" : targetMsg.text;
@@ -1841,7 +2137,7 @@ public final class ChatView extends BorderPane {
         };
 
         this.activeEmojiReplyHandler = (targetMsg, em) -> {
-            if (thread.contact.blocked || em == null || em.isBlank()) return;
+            if (composerLocked || em == null || em.isBlank()) return;
             dispatchTextMessage.accept(em, targetMsg);
         };
 
@@ -1858,7 +2154,7 @@ public final class ChatView extends BorderPane {
         }
 
         Runnable sendAction = () -> {
-            if (thread.contact.blocked) return;
+            if (composerLocked) return;
             String text = input.getText() == null ? "" : input.getText().trim();
             if (!text.isEmpty()) {
                 typingStopTimer.stop();
@@ -1936,10 +2232,7 @@ public final class ChatView extends BorderPane {
                 activeRecTimer.play();
                 composerSwitch.getChildren().setAll(voiceBar);
             } catch (Exception ex) {
-                Alert a = new Alert(Alert.AlertType.WARNING, ex.getMessage(), ButtonType.OK);
-                a.setHeaderText(null);
-                ThemeHelper.styleDialog(a, darkMode);
-                a.showAndWait();
+                showAlert(Alert.AlertType.WARNING, null, null, ex.getMessage());
             }
         };
 
@@ -1959,11 +2252,8 @@ public final class ChatView extends BorderPane {
             File file = chooser.showOpenDialog(getScene() != null ? getScene().getWindow() : null);
             if (file != null) {
                 if (WaylinkSocketClient.isDangerousFileName(file.getName())) {
-                    Alert warn = new Alert(Alert.AlertType.WARNING,
-                        "Executable and script files cannot be sent for security reasons.", ButtonType.OK);
-                    warn.setHeaderText("Blocked Attachment Type");
-                    ThemeHelper.styleDialog(warn, darkMode);
-                    warn.showAndWait();
+                    showAlert(Alert.AlertType.WARNING, null, "Blocked Attachment Type",
+                        "Executable and script files cannot be sent for security reasons.");
                     return;
                 }
                 sendMediaFile(file, null, thread, messagesBox, msgScroll);
@@ -1975,16 +2265,17 @@ public final class ChatView extends BorderPane {
         pane.setBottom(bottomContainer);
         Platform.runLater(() -> {
             scrollToBottom(msgScroll);
-            if (!thread.contact.blocked) input.requestFocus();
+            if (!composerLocked) input.requestFocus();
         });
         return pane;
     }
 
     private void sendMediaFile(File file, String forcedType, Models.ChatThread thread, VBox messagesBox, ScrollPane msgScroll) {
-        if (file.length() > 50L * 1024 * 1024) {
-            Alert a = new Alert(Alert.AlertType.WARNING, "Please choose a file under 50 MB.", ButtonType.OK);
-            a.setHeaderText(null);
-            a.showAndWait();
+        if (thread == null || thread.contact.blocked || thread.contact.blockedByPeer) return;
+        // Strict client-side 100 MB single-file limit check BEFORE reading bytes into memory
+        if (file.length() > WaylinkSocketClient.MAX_FILE_SIZE_BYTES) {
+            showAlert(Alert.AlertType.ERROR, "File Too Large", "100 MB File Size Limit Exceeded",
+                "The selected file exceeds the maximum allowed size of 100 MB and cannot be sent.");
             return;
         }
         try {
@@ -2000,8 +2291,14 @@ public final class ChatView extends BorderPane {
                 };
 
             byte[] bytes = "IMAGE".equals(mediaType) ? MediaHelper.compressImageIfNeeded(file) : Files.readAllBytes(file.toPath());
+            if (bytes == null || bytes.length == 0) return;
+            if (bytes.length > WaylinkSocketClient.MAX_FILE_SIZE_BYTES) {
+                showAlert(Alert.AlertType.ERROR, "File Too Large", "100 MB File Size Limit Exceeded",
+                    "The selected file exceeds the maximum allowed size of 100 MB and cannot be sent.");
+                return;
+            }
             String size = bytes.length >= 1024 * 1024
-                ? String.format("%.1f MB", bytes.length / (1024.0 * 1024.0))
+                ? String.format(Locale.US, "%.1f MB", bytes.length / (1024.0 * 1024.0))
                 : Math.max(1, bytes.length / 1024) + " KB";
 
             // Route sent media into categorized user media storage folder (avoid duplicating freshly recorded voice WAVs)
@@ -2021,7 +2318,8 @@ public final class ChatView extends BorderPane {
             Models.Message att = Models.Message.media(null, mediaType, name, size, localPathStr, now, true, st, Color.web("#6415D5"));
             att.isPrivate = thread.privateMode;
             if (thread.privateMode) {
-                att.expiresAtEpochMs = now + (secretChatTtlSec * 1000L);
+                int effTtl = Math.max(thread.effectiveSecretTtlSec, secretChatTtlSec);
+                att.expiresAtEpochMs = now + (effTtl * 1000L);
                 thread.secretMessages.add(att);
                 if (thread.secretMessages.size() == 1) messagesBox.getChildren().clear();
             } else {
@@ -2032,12 +2330,41 @@ public final class ChatView extends BorderPane {
             scrollToBottom(msgScroll);
 
             if (socketClient != null && socketClient.isOpen()) {
-                socketClient.sendMedia(currentUserEmail, thread.contact.id, now, att.msgId, mediaType, name, size, bytes, thread.privateMode);
+                final String targetId = thread.contact.id;
+                final boolean isGroup = thread.contact.isGroup;
+                final boolean isPrivate = thread.privateMode;
+                final String msgId = att.msgId;
+                Thread e2eeSendWorker = new Thread(() -> {
+                    try {
+                        byte[] encryptedPayload;
+                        if (isGroup) {
+                            Map<String, String> memberKeys = CloudSession.getGroupE2eePublicKeys(targetId);
+                            if (memberKeys.isEmpty()) {
+                                throw new IllegalStateException("Group members have not registered E2EE keys yet. Ask them to sign in once to enable encrypted media sharing.");
+                            }
+                            encryptedPayload = E2eeCrypto.encryptGroup(bytes, memberKeys, currentUserEmail, targetId, name);
+                        } else {
+                            String peerPub = CloudSession.getPeerE2eePublicKey(targetId, false);
+                            if (peerPub == null || peerPub.isBlank()) {
+                                peerPub = CloudSession.getPeerE2eePublicKey(targetId, true);
+                            }
+                            if (peerPub == null || peerPub.isBlank()) {
+                                throw new IllegalStateException("Recipient has not published an E2EE public key yet. Ask them to sign in to Waylink once before sending encrypted files.");
+                            }
+                            encryptedPayload = E2eeCrypto.encryptDirect(bytes, peerPub, currentUserEmail, targetId, name);
+                        }
+                        socketClient.sendEncryptedMediaChunked(
+                            currentUserEmail, targetId, now, msgId, mediaType, name, bytes.length, encryptedPayload, isPrivate
+                        );
+                    } catch (Exception ex) {
+                        Platform.runLater(() -> handleMediaError(msgId, ex.getMessage()));
+                    }
+                }, "waylink-e2ee-send");
+                e2eeSendWorker.setDaemon(true);
+                e2eeSendWorker.start();
             }
         } catch (Exception ex) {
-            Alert a = new Alert(Alert.AlertType.ERROR, "Could not send file: " + ex.getMessage(), ButtonType.OK);
-            a.setHeaderText(null);
-            a.showAndWait();
+            showAlert(Alert.AlertType.ERROR, null, null, "Could not send file: " + ex.getMessage());
         }
     }
 
@@ -2046,9 +2373,7 @@ public final class ChatView extends BorderPane {
             .filter(c -> !c.isGroup && !c.blocked && !groupThread.contact.groupMembers.contains(c.id))
             .toList();
         if (candidates.isEmpty()) {
-            Alert a = new Alert(Alert.AlertType.INFORMATION, "All your contacts are already in this group.", ButtonType.OK);
-            ThemeHelper.styleDialog(a, darkMode);
-            a.showAndWait();
+            showAlert(Alert.AlertType.INFORMATION, null, null, "All your contacts are already in this group.");
             return;
         }
         Stage dlg = new Stage();
@@ -2060,24 +2385,7 @@ public final class ChatView extends BorderPane {
         Label hdr = new Label("Add a contact to " + groupThread.contact.getDisplayName());
         hdr.getStyleClass().add("row-title");
 
-        ListView<Models.Contact> listView = new ListView<>();
-        listView.getItems().addAll(candidates);
-        listView.getSelectionModel().selectFirst();
-        listView.setPrefHeight(220);
-        listView.setCellFactory(lv -> new ListCell<>() {
-            @Override
-            protected void updateItem(Models.Contact item, boolean empty) {
-                super.updateItem(item, empty);
-                if (empty || item == null) {
-                    setText(null);
-                    setGraphic(null);
-                } else {
-                    setText(null);
-                    setGraphic(Icons.personRow(item, 32, null));
-                    setPadding(new Insets(6, 10, 6, 10));
-                }
-            }
-        });
+        ListView<Models.Contact> listView = createContactListView(candidates);
 
         Button confirmSendBtn = Icons.sendIconButton("Add Selected Contact", () -> {
             Models.Contact chosen = listView.getSelectionModel().getSelectedItem();
@@ -2589,7 +2897,7 @@ public final class ChatView extends BorderPane {
     }
 
     private void promptForwardMessage(Models.Message msg) {
-        List<Models.Contact> forwardTargets = contacts.stream().filter(c -> !c.blocked).toList();
+        List<Models.Contact> forwardTargets = contacts.stream().filter(c -> !c.blocked && !c.blockedByPeer).toList();
         if (forwardTargets.isEmpty()) return;
 
         Stage dlg = new Stage();
@@ -2601,24 +2909,7 @@ public final class ChatView extends BorderPane {
         Label hdr = new Label("Choose a contact or group:");
         hdr.getStyleClass().add("row-title");
 
-        ListView<Models.Contact> listView = new ListView<>();
-        listView.getItems().addAll(forwardTargets);
-        listView.getSelectionModel().selectFirst();
-        listView.setPrefHeight(220);
-        listView.setCellFactory(lv -> new ListCell<>() {
-            @Override
-            protected void updateItem(Models.Contact item, boolean empty) {
-                super.updateItem(item, empty);
-                if (empty || item == null) {
-                    setText(null);
-                    setGraphic(null);
-                } else {
-                    setText(null);
-                    setGraphic(Icons.personRow(item, 32, null));
-                    setPadding(new Insets(6, 10, 6, 10));
-                }
-            }
-        });
+        ListView<Models.Contact> listView = createContactListView(forwardTargets);
 
         Button confirmSendBtn = Icons.sendIconButton("Send Forwarded Message", () -> {
             Models.Contact target = listView.getSelectionModel().getSelectedItem();

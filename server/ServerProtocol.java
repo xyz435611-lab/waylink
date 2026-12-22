@@ -25,7 +25,9 @@ final class ServerProtocol {
     static final int MAX_WS_FRAME_CHARS = 36 * 1024 * 1024;
     static final int MAX_TEXT_FRAME_CHARS = 128 * 1024;
     static final int MAX_AVATAR_B64_CHARS = 4 * 1024 * 1024 + 128;
-    static final Set<String> ALLOWED_MEDIA_TYPES = Set.of("IMAGE", "AUDIO", "VIDEO", "FILE");
+    static final long MAX_MEDIA_FILE_BYTES = 100L * 1024 * 1024; // Strict 100 MB single-file limit
+    static final long MAX_E2EE_OVERHEAD_BYTES = 131_072L;        // Max E2EE envelope header/key overhead
+    static final Set<String> ALLOWED_MEDIA_TYPES = Set.of("IMAGE", "AUDIO", "VIDEO", "DOC", "FILE");
     static final Set<String> ALLOWED_RTC_SIGNALS = Set.of("INVITE", "RINGING", "ACCEPT", "REJECT", "OFFER", "ANSWER", "ICE", "END");
 
     private static final Set<String> SAFE_ATTACHMENT_EXTENSIONS = Set.of(
@@ -142,12 +144,33 @@ final class ServerProtocol {
     }
 
     static boolean allowsLargeFrame(Frame frame) {
-        if ("MEDIA".equals(frame.command()) || "PRIVATE_MEDIA".equals(frame.command())) return true;
-        if ("REQ".equals(frame.command()) && frame.size() >= 3) {
+        String cmd = frame.command();
+        if ("MEDIA_CHUNK".equals(cmd)) return true;
+        if ("REQ".equals(cmd) && frame.size() >= 3) {
             String action = frame.rpcAction();
             return "REGISTER".equals(action) || "UPDATE_PROFILE".equals(action);
         }
         return false;
+    }
+
+    static String safeTempToken(String raw) {
+        if (raw == null || raw.isBlank()) return "xfer";
+        String s = raw.replaceAll("[^a-zA-Z0-9_-]", "_");
+        return s.length() > 48 ? s.substring(0, 48) : s;
+    }
+
+    /** Verifies E2EE envelope magic bytes ("WLE2" direct or "WLG2" group) so plaintext media is never accepted/stored. */
+    static boolean isE2eeEnvelopeHeader(byte[] head) {
+        if (head == null || head.length < 4) return false;
+        boolean direct = head[0] == 'W' && head[1] == 'L' && head[2] == 'E' && head[3] == '2';
+        boolean group = head[0] == 'W' && head[1] == 'L' && head[2] == 'G' && head[3] == '2';
+        return direct || group;
+    }
+
+    static String formatByteSize(long bytes) {
+        if (bytes < 1024) return bytes + " B";
+        if (bytes < 1024 * 1024) return (bytes / 1024) + " KB";
+        return String.format(Locale.US, "%.1f MB", bytes / (1024.0 * 1024.0));
     }
 
     static void sendOk(WebSocket socket, String requestId, String payload) {
@@ -439,12 +462,6 @@ final class ServerProtocol {
         } catch (IllegalArgumentException e) {
             return false;
         }
-    }
-
-    static String formatByteSize(int bytes) {
-        if (bytes < 1024) return bytes + " B";
-        if (bytes < 1024 * 1024) return (bytes / 1024) + " KB";
-        return String.format(Locale.US, "%.1f MB", bytes / (1024.0 * 1024.0));
     }
 
     static long parseLong(String value, long fallback) {

@@ -9,6 +9,8 @@ import server.ServerProtocol.Frame;
 import server.ServerProtocol.RateLimiter;
 import server.ServerProtocol.RequestException;
 
+import java.security.KeyFactory;
+import java.security.spec.X509EncodedKeySpec;
 import java.sql.*;
 import java.time.Instant;
 import java.util.*;
@@ -79,6 +81,9 @@ final class RpcHandler {
                 case "DELETE_CHAT_HISTORY"   -> handleDeleteChatHistory(socket, requestId, frame);
                 case "DELETE_MESSAGE"        -> handleDeleteMessage(socket, requestId, frame);
                 case "EDIT_MESSAGE"          -> handleEditMessage(socket, requestId, frame);
+                case "REGISTER_E2EE_KEY"     -> handleRegisterE2eeKey(socket, requestId, frame);
+                case "GET_E2EE_KEY"          -> handleGetE2eeKey(socket, requestId, frame);
+                case "GET_SECRET_CHAT_STATE" -> handleGetSecretChatState(socket, requestId, frame);
                 default                      -> sendError(socket, requestId, "Unsupported action");
             }
         } catch (Exception error) {
@@ -753,16 +758,20 @@ final class RpcHandler {
         StringBuilder rows = new StringBuilder();
         try (Connection conn = db.borrow(); PreparedStatement ps = conn.prepareStatement("""
             SELECT u.*,
-                   EXISTS(SELECT 1 FROM blocked_users bu WHERE LOWER(bu.owner_email) = ? AND LOWER(bu.blocked_email) = LOWER(u.email)) AS is_blocked
+                   EXISTS(SELECT 1 FROM blocked_users bu WHERE LOWER(bu.owner_email) = ? AND LOWER(bu.blocked_email) = LOWER(u.email)) AS is_blocked,
+                   EXISTS(SELECT 1 FROM blocked_users bu WHERE LOWER(bu.owner_email) = LOWER(u.email) AND LOWER(bu.blocked_email) = ?) AS is_blocked_by
             FROM users u INNER JOIN user_contacts uc ON LOWER(u.email) = LOWER(uc.contact_email)
             WHERE LOWER(uc.owner_email) = ? ORDER BY u.first_name, u.username
         """)) {
             ps.setString(1, actor.email());
             ps.setString(2, actor.email());
+            ps.setString(3, actor.email());
             ResultSet rs = ps.executeQuery();
             while (rs.next()) {
                 if (rows.length() > 0) rows.append(";");
-                rows.append(serializeUser(rs, false)).append(",").append(rs.getBoolean("is_blocked"));
+                rows.append(serializeUser(rs, false))
+                    .append(",").append(rs.getBoolean("is_blocked"))
+                    .append(",").append(rs.getBoolean("is_blocked_by"));
             }
         }
         sendOk(socket, requestId, rows.toString());
@@ -883,6 +892,7 @@ final class RpcHandler {
             ps.executeUpdate();
         }
         sendOk(socket, requestId, "OK");
+        chat.sendToUser(target, "BLOCK_STATUS|" + actor.email() + "|" + block);
         chat.broadcastPresence();
     }
 
@@ -1206,6 +1216,7 @@ final class RpcHandler {
             ps.setLong(2, actor.userId());
             ps.executeUpdate();
         }
+        chat.notifySecretTimerUpdated(actor.email());
         sendOk(socket, requestId, String.valueOf(ttlSec));
     }
 
@@ -1400,5 +1411,88 @@ final class RpcHandler {
             chat.sendToUser(peer, "MSG_EDITED|" + actor.email() + "|" + msgId + "|" + encode(newBody) + "|" + isPrivate);
         }
         sendOk(socket, requestId, "OK");
+    }
+
+    // ==================== E2EE PUBLIC KEY DIRECTORY & SECRET CHAT SYNC ====================
+
+    private void handleRegisterE2eeKey(WebSocket socket, String requestId, Frame frame) throws Exception {
+        Principal actor = chat.requirePrincipal(socket);
+        frame.requireFields(4);
+        String pubKeyB64 = frame.decodedText(3, 512).trim();
+        if (pubKeyB64.isEmpty() || pubKeyB64.length() > 128) {
+            throw new RequestException("Invalid E2EE public key.");
+        }
+        // Validate strict X25519 X.509 SPKI public key format before persisting
+        try {
+            byte[] rawKey = Base64.getDecoder().decode(pubKeyB64);
+            if (rawKey.length != 44) throw new RequestException("Invalid E2EE public key.");
+            KeyFactory.getInstance("X25519").generatePublic(new X509EncodedKeySpec(rawKey));
+        } catch (RequestException re) {
+            throw re;
+        } catch (Exception ex) {
+            throw new RequestException("Invalid E2EE public key.");
+        }
+        try (Connection conn = db.borrow();
+             PreparedStatement ps = conn.prepareStatement("UPDATE users SET e2ee_public_key = ? WHERE id = ?")) {
+            ps.setString(1, pubKeyB64);
+            ps.setLong(2, actor.userId());
+            ps.executeUpdate();
+        }
+        sendOk(socket, requestId, "OK");
+    }
+
+    private void handleGetE2eeKey(WebSocket socket, String requestId, Frame frame) throws Exception {
+        Principal actor = chat.requirePrincipal(socket);
+        frame.requireFields(4);
+        String target = frame.decodedEmail(3);
+        if (target.isEmpty()) throw new RequestException("Invalid target.");
+
+        if (target.startsWith("group:")) {
+            String groupId = sanitizeId(target.substring("group:".length()), 64);
+            if (!chat.isGroupMember(groupId, actor.email())) throw new RequestException("FORBIDDEN");
+            StringBuilder out = new StringBuilder();
+            try (Connection conn = db.borrow();
+                 PreparedStatement ps = conn.prepareStatement("""
+                     SELECT LOWER(u.email) AS email, COALESCE(u.e2ee_public_key, '') AS pub_key
+                     FROM group_members gm
+                     JOIN users u ON LOWER(u.email) = LOWER(gm.member_email)
+                     WHERE gm.group_id = ? AND COALESCE(u.e2ee_public_key, '') <> ''
+                 """)) {
+                ps.setString(1, groupId);
+                ResultSet rs = ps.executeQuery();
+                while (rs.next()) {
+                    if (out.length() > 0) out.append(";");
+                    out.append(encode(rs.getString("email"))).append(",").append(encode(rs.getString("pub_key")));
+                }
+            }
+            sendOk(socket, requestId, out.toString());
+            return;
+        }
+
+        // Prevent unprivileged key/email probing: only return peer key for self or authorized contacts/group peers
+        if (!target.equals(actor.email()) && !chat.isAuthorizedPeerRelationship(actor.email(), target)) {
+            sendOk(socket, requestId, "");
+            return;
+        }
+        try (Connection conn = db.borrow();
+             PreparedStatement ps = conn.prepareStatement("SELECT COALESCE(e2ee_public_key, '') FROM users WHERE LOWER(email) = ?")) {
+            ps.setString(1, target);
+            ResultSet rs = ps.executeQuery();
+            String key = rs.next() ? rs.getString(1) : "";
+            sendOk(socket, requestId, encode(key));
+        }
+    }
+
+    private void handleGetSecretChatState(WebSocket socket, String requestId, Frame frame) throws Exception {
+        Principal actor = chat.requirePrincipal(socket);
+        frame.requireFields(4);
+        String peer = frame.decodedEmail(3);
+        if (peer.isEmpty() || peer.startsWith("group:")) {
+            sendOk(socket, requestId, "false|300");
+            return;
+        }
+        boolean active = chat.isSecretChatActive(actor.email(), peer);
+        int effectiveTtl = chat.effectiveSecretTtl(actor.email(), peer);
+        sendOk(socket, requestId, active + "|" + effectiveTtl);
     }
 }

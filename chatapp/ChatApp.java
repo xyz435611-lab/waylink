@@ -161,6 +161,14 @@ public class ChatApp extends Application {
     }
 
     private void showMainChatInterface() {
+        // Initialize per-user X25519 E2EE identity keypair (DPAPI-protected on Windows) before socket/media handling
+        String myE2eePubKey = "";
+        try {
+            myE2eePubKey = E2eeCrypto.initializeForUser(currentUser.email);
+        } catch (Exception ex) {
+            System.err.println("[waylink-e2ee] Could not initialize E2EE keypair: " + ex.getMessage());
+        }
+
         // Verify / create per-user media storage folders (with C:<->D: fallback) on every launch
         String storageUser = (currentUser.username != null && !currentUser.username.isBlank())
             ? currentUser.username : currentUser.email;
@@ -289,7 +297,7 @@ public class ChatApp extends Application {
             }
         );
 
-        connectWebSocket();
+        connectWebSocket(myE2eePubKey);
         startSessionHeartbeat();
         updateUnreadBadge();
         switchTab(MenuTab.CHAT);
@@ -299,13 +307,13 @@ public class ChatApp extends Application {
         primaryStage.setScene(mainScene);
     }
 
-    private void connectWebSocket() {
+    private void connectWebSocket(String myE2eePubKey) {
         try {
             socketClient = CloudSession.ensureConnected();
             socketClient.setHandlers(
                 this::handleOnlineUsersUpdate,
-                (fromEmail, msgId, timestamp, text, isPrivate, expiresAtMs) ->
-                    chatView.receiveDirectMessage(fromEmail, msgId, timestamp, text, isPrivate, expiresAtMs),
+                (fromEmail, msgId, timestamp, text, isPrivate, expiresAtMs, effectiveTtlSec) ->
+                    chatView.receiveDirectMessage(fromEmail, msgId, timestamp, text, isPrivate, expiresAtMs, effectiveTtlSec),
                 (groupId, fromEmail, fromName, msgId, timestamp, text) ->
                     chatView.receiveGroupMessage(groupId, fromEmail, fromName, msgId, timestamp, text),
                 (fromUser, msgId, status) -> chatView.updateMessageStatus(fromUser, msgId, status),
@@ -327,10 +335,24 @@ public class ChatApp extends Application {
                 (chatKey, msgId, newBody, isPrivate) -> chatView.handleRemoteMessageEdited(chatKey, msgId, newBody, isPrivate),
                 chatKey -> chatView.handleRemoteChatCleared(chatKey)
             );
+            socketClient.setSyncAndSecurityHandlers(
+                (peerEmail, msgId, expiresAtMs, effectiveTtlSec) -> chatView.handlePrivateAck(peerEmail, msgId, expiresAtMs, effectiveTtlSec),
+                (peerEmail, active, effectiveTtlSec) -> chatView.handleRemoteSecretState(peerEmail, active, effectiveTtlSec),
+                (peerEmail, blockedByPeer) -> chatView.handleRemoteBlockStatus(peerEmail, blockedByPeer),
+                (msgId, reason) -> chatView.handleMediaError(msgId, reason)
+            );
             String activeJwt = CloudSession.getActiveAccessJwt(currentUser.email);
             socketClient.authenticateSession(currentUser.email, activeJwt);
             primaryStage.setTitle("waylink \u2014 " + currentUser.username + " (Online)");
             chatView.setSocketClient(socketClient);
+            if (myE2eePubKey != null && !myE2eePubKey.isBlank()) {
+                final String pubToUpload = myE2eePubKey;
+                Thread keyReg = new Thread(() -> CloudSession.registerE2eePublicKey(pubToUpload), "waylink-e2ee-reg");
+                keyReg.setDaemon(true);
+                keyReg.start();
+            }
+            // Pull any offline E2EE media files queued while this user was disconnected
+            socketClient.requestPendingMedia();
         } catch (Exception e) {
             System.err.println("[waylink-ws] Could not connect client: " + e.getMessage());
         }
