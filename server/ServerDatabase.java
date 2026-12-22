@@ -61,7 +61,9 @@ final class ServerDatabase {
                 dbPass = creds[1];
             }
             int pgPort = uri.getPort() > 0 ? uri.getPort() : 5432;
-            String query = uri.getQuery() != null ? "?" + uri.getQuery() : "?sslmode=require";
+            String defaultSsl = System.getenv().getOrDefault("WAYLINK_DB_SSLMODE",
+                (System.getenv("PGSSLROOTCERT") != null && !System.getenv("PGSSLROOTCERT").isBlank()) ? "verify-full" : "require");
+            String query = uri.getQuery() != null ? "?" + uri.getQuery() : "?sslmode=" + defaultSsl;
             jdbcUrl = "jdbc:postgresql://" + uri.getHost() + ":" + pgPort + uri.getPath() + query;
             return;
         }
@@ -75,7 +77,9 @@ final class ServerDatabase {
             throw new IllegalStateException("DATABASE_URL or WAYLINK_DB_PASS must be configured.");
         }
         boolean isLocal = "localhost".equalsIgnoreCase(host) || "127.0.0.1".equals(host) || "::1".equals(host);
-        String sslMode = System.getenv().getOrDefault("WAYLINK_DB_SSLMODE", isLocal ? "prefer" : "require");
+        String defaultSsl = isLocal ? "prefer"
+            : ((System.getenv("PGSSLROOTCERT") != null && !System.getenv("PGSSLROOTCERT").isBlank()) ? "verify-full" : "require");
+        String sslMode = System.getenv().getOrDefault("WAYLINK_DB_SSLMODE", defaultSsl);
         jdbcUrl = "jdbc:postgresql://" + host + ":" + port + "/" + dbName + "?sslmode=" + sslMode;
     }
 
@@ -141,6 +145,10 @@ final class ServerDatabase {
             st.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS verification_attempts INT DEFAULT 0");
             st.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS reset_token_hash VARCHAR(128)");
             st.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS reset_token_expires_at TIMESTAMP");
+            st.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS secret_chat_ttl_sec INT DEFAULT 300");
+            st.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS verification_purpose VARCHAR(24) DEFAULT ''");
+            st.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS login_challenge_hash VARCHAR(128)");
+            st.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS login_challenge_expires_at TIMESTAMP");
 
             st.execute("""
                 CREATE TABLE IF NOT EXISTS user_sessions (
@@ -158,6 +166,7 @@ final class ServerDatabase {
             """);
             st.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_user_sessions_user_device ON user_sessions (user_id, device_id)");
             st.execute("CREATE INDEX IF NOT EXISTS idx_user_sessions_user_id ON user_sessions (user_id)");
+            st.execute("ALTER TABLE user_sessions ADD COLUMN IF NOT EXISTS location VARCHAR(255) DEFAULT ''");
 
             st.execute("""
                 CREATE TABLE IF NOT EXISTS server_secrets (
@@ -198,6 +207,14 @@ final class ServerDatabase {
                 )
             """);
             st.execute("ALTER TABLE group_members ADD COLUMN IF NOT EXISTS role VARCHAR(20) DEFAULT 'MEMBER'");
+            st.execute("""
+                CREATE TABLE IF NOT EXISTS group_left_members (
+                    group_id VARCHAR(64) NOT NULL,
+                    member_email VARCHAR(255) NOT NULL,
+                    left_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    PRIMARY KEY (group_id, member_email)
+                )
+            """);
 
             st.execute("""
                 CREATE TABLE IF NOT EXISTS messages (
@@ -235,6 +252,24 @@ final class ServerDatabase {
             """);
             st.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_call_history_call_id ON call_history (call_id)");
             st.execute("CREATE INDEX IF NOT EXISTS idx_call_history_users ON call_history (caller_email, callee_email, started_at DESC)");
+            st.execute("ALTER TABLE call_history ADD COLUMN IF NOT EXISTS caller_cleared BOOLEAN DEFAULT FALSE");
+            st.execute("ALTER TABLE call_history ADD COLUMN IF NOT EXISTS callee_cleared BOOLEAN DEFAULT FALSE");
+
+            st.execute("""
+                CREATE TABLE IF NOT EXISTS secret_messages (
+                    id BIGSERIAL PRIMARY KEY,
+                    msg_id VARCHAR(64) NOT NULL,
+                    sender_email VARCHAR(255) NOT NULL,
+                    recipient_email VARCHAR(255) NOT NULL,
+                    body TEXT NOT NULL,
+                    sent_epoch BIGINT DEFAULT 0,
+                    expires_at TIMESTAMP NOT NULL,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                )
+            """);
+            st.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_secret_messages_msg_id ON secret_messages (msg_id)");
+            st.execute("CREATE INDEX IF NOT EXISTS idx_secret_messages_pair ON secret_messages (sender_email, recipient_email, id)");
+            st.execute("CREATE INDEX IF NOT EXISTS idx_secret_messages_expires ON secret_messages (expires_at)");
 
             st.execute("""
                 DO $$ BEGIN
@@ -263,6 +298,10 @@ final class ServerDatabase {
             return keyBytes;
         }
 
+        if ("true".equalsIgnoreCase(System.getenv("WAYLINK_REQUIRE_ENV_JWT_SECRET"))) {
+            throw new IllegalStateException("WAYLINK_JWT_SECRET environment variable is required when WAYLINK_REQUIRE_ENV_JWT_SECRET=true.");
+        }
+        System.err.println("[waylink-cloud] WARNING: WAYLINK_JWT_SECRET env var not set; using PostgreSQL server_secrets fallback. Set WAYLINK_JWT_SECRET in production.");
         try (Connection conn = borrow()) {
             byte[] existing = readStoredSecret(conn);
             if (existing != null) return existing;

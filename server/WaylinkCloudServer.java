@@ -8,6 +8,12 @@ import server.ServerProtocol.RateLimiter;
 import server.ServerProtocol.RequestException;
 
 import java.net.InetSocketAddress;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 
 import static server.ServerProtocol.*;
 
@@ -21,6 +27,15 @@ public final class WaylinkCloudServer extends WebSocketServer {
     private final RealtimeChatHandler chat = new RealtimeChatHandler(db);
     private final RpcHandler rpc = new RpcHandler(db, chat);
     private final RateLimiter frameLimiter = new RateLimiter();
+    private final ThreadPoolExecutor workExecutor = new ThreadPoolExecutor(
+        4, 12, 60L, TimeUnit.SECONDS,
+        new ArrayBlockingQueue<>(128),
+        r -> {
+            Thread t = new Thread(r, "waylink-worker");
+            t.setDaemon(true);
+            return t;
+        }
+    );
 
     public WaylinkCloudServer(int port) {
         super(new InetSocketAddress("0.0.0.0", port));
@@ -38,15 +53,24 @@ public final class WaylinkCloudServer extends WebSocketServer {
             return;
         }
         server.start();
+        ScheduledExecutorService cleanupScheduler = Executors.newSingleThreadScheduledExecutor(r -> {
+            Thread t = new Thread(r, "waylink-secret-cleanup");
+            t.setDaemon(true);
+            return t;
+        });
+        cleanupScheduler.scheduleAtFixedRate(server.chat::purgeExpiredSecretMessages, 15, 30, TimeUnit.SECONDS);
         System.out.println("[waylink-cloud] Listening on 0.0.0.0:" + port);
     }
 
     @Override
-    public void onOpen(WebSocket socket, ClientHandshake handshake) {}
+    public void onOpen(WebSocket socket, ClientHandshake handshake) {
+        recordClientIp(socket, handshake);
+    }
 
     @Override
     public void onClose(WebSocket socket, int code, String reason, boolean remote) {
         chat.unbindSocket(socket, true);
+        clearClientIp(socket);
     }
 
     @Override
@@ -67,20 +91,31 @@ public final class WaylinkCloudServer extends WebSocketServer {
         }
 
         try {
+            workExecutor.execute(() -> processFrame(socket, frame));
+        } catch (RejectedExecutionException busy) {
+            if ("REQ".equals(frame.command()) && frame.size() >= 2) {
+                sendError(socket, frame.raw(1), "Server busy. Please try again shortly.");
+            }
+        }
+    }
+
+    private void processFrame(WebSocket socket, Frame frame) {
+        try {
             switch (frame.command()) {
-                case "AUTH"         -> chat.handleAuth(socket, frame);
-                case "GET_ONLINE"   -> chat.sendPresenceTo(socket);
-                case "MSG"          -> chat.handleDirectMessage(socket, frame);
-                case "MSG_STATUS"   -> chat.handleMessageStatus(socket, frame);
-                case "PRIVATE_MSG"  -> chat.handlePrivateMessage(socket, frame);
-                case "PRIVATE_SEEN" -> chat.handlePrivateSeen(socket, frame);
-                case "GROUP_MSG"    -> chat.handleGroupMessage(socket, frame);
-                case "MEDIA"        -> chat.handleMedia(socket, frame);
-                case "TYPING"       -> chat.handleTyping(socket, frame);
-                case "PIN_MSG"      -> chat.handlePin(socket, frame);
-                case "RTC_SIGNAL"   -> chat.handleRtcSignal(socket, frame);
-                case "REQ"          -> { if (frame.size() >= 3) rpc.dispatch(socket, frame); }
-                default             -> { /* Ignore unsupported or untrusted frame commands */ }
+                case "AUTH"          -> chat.handleAuth(socket, frame);
+                case "GET_ONLINE"    -> chat.sendPresenceTo(socket);
+                case "MSG"           -> chat.handleDirectMessage(socket, frame);
+                case "MSG_STATUS"    -> chat.handleMessageStatus(socket, frame);
+                case "PRIVATE_MSG"   -> chat.handlePrivateMessage(socket, frame);
+                case "PRIVATE_SEEN"  -> chat.handlePrivateSeen(socket, frame);
+                case "PRIVATE_MEDIA" -> chat.handleMedia(socket, frame, true);
+                case "GROUP_MSG"     -> chat.handleGroupMessage(socket, frame);
+                case "MEDIA"         -> chat.handleMedia(socket, frame, false);
+                case "TYPING"        -> chat.handleTyping(socket, frame);
+                case "PIN_MSG"       -> chat.handlePin(socket, frame);
+                case "RTC_SIGNAL"    -> chat.handleRtcSignal(socket, frame);
+                case "REQ"           -> { if (frame.size() >= 3) rpc.dispatch(socket, frame); }
+                default              -> { /* Ignore unsupported or untrusted frame commands */ }
             }
         } catch (RequestException invalid) {
             if ("REQ".equals(frame.command()) && frame.size() >= 2) {

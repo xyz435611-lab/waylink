@@ -23,7 +23,7 @@ public class WaylinkSocketClient extends WebSocketClient {
 
     @FunctionalInterface
     public interface DirectMessageHandler {
-        void onDirectMessage(String fromEmail, String msgId, long timestamp, String text, boolean isPrivate);
+        void onDirectMessage(String fromEmail, String msgId, long timestamp, String text, boolean isPrivate, long expiresAtMs);
     }
 
     @FunctionalInterface
@@ -53,7 +53,7 @@ public class WaylinkSocketClient extends WebSocketClient {
 
     @FunctionalInterface
     public interface MediaHandler {
-        void onMediaReceived(String chatKey, String fromEmail, String msgId, long timestamp, String mediaType, String fileName, String fileSize, String savedPath);
+        void onMediaReceived(String chatKey, String fromEmail, String msgId, long timestamp, String mediaType, String fileName, String fileSize, String savedPath, boolean isPrivate);
     }
 
     @FunctionalInterface
@@ -68,9 +68,25 @@ public class WaylinkSocketClient extends WebSocketClient {
 
     private static final int MAX_MEDIA_BYTES = 25 * 1024 * 1024;
     private static final int MAX_AVATAR_BYTES = 3 * 1024 * 1024;
+    private static final long MAX_MEDIA_CACHE_BYTES = 500L * 1024 * 1024; // SA-06: 500 MB local disk cache cap
+    private static final long MAX_GZIP_RATIO = 20L; // SA-06: Block zip bombs / zero-filled payloads
+
+    // SA-04: Strict allowlist of safe non-executable attachment extensions
+    private static final Set<String> SAFE_ATTACHMENT_EXTENSIONS = Set.of(
+        ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp",
+        ".mp4", ".mov", ".mkv", ".webm", ".avi",
+        ".mp3", ".wav", ".ogg", ".m4a", ".flac",
+        ".pdf", ".txt", ".csv", ".docx", ".xlsx", ".pptx", ".odt", ".ods", ".odp", ".zip"
+    );
+
     private static final Set<String> BLOCKED_EXTENSIONS = Set.of(
         ".exe", ".bat", ".cmd", ".ps1", ".vbs", ".vbe", ".js", ".jse", ".wsf", ".wsh",
-        ".msi", ".msp", ".scr", ".com", ".pif", ".lnk", ".hta", ".jar", ".reg", ".dll", ".cpl"
+        ".msi", ".msp", ".scr", ".com", ".pif", ".lnk", ".hta", ".jar", ".reg", ".dll", ".cpl",
+        ".url", ".scf", ".search-ms", ".library-ms", ".settingcontent-ms", ".chm", ".mht", ".mhtml",
+        ".html", ".htm", ".svg", ".msix", ".appx", ".appxbundle", ".msixbundle", ".application",
+        ".appref-ms", ".diagcab", ".jnlp", ".iso", ".img", ".vhd", ".vhdx", ".docm", ".xlsm",
+        ".pptm", ".dotm", ".xltm", ".xlam", ".py", ".pyw", ".rb", ".pl", ".sh", ".msc", ".sct",
+        ".inf", ".ws", ".ocx", ".sys", ".drv"
     );
 
     public static boolean isDangerousFileName(String name) {
@@ -82,7 +98,10 @@ public class WaylinkSocketClient extends WebSocketClient {
         for (String ext : BLOCKED_EXTENSIONS) {
             if (lower.endsWith(ext)) return true;
         }
-        return false;
+        int dot = lower.lastIndexOf('.');
+        if (dot <= 0) return true;
+        String ext = lower.substring(dot);
+        return !SAFE_ATTACHMENT_EXTENSIONS.contains(ext);
     }
 
     private static String sanitizeToken(String s) {
@@ -239,15 +258,16 @@ public class WaylinkSocketClient extends WebSocketClient {
             String msgId = parts[4];
             String text = decodeStr(parts[5]);
             if (onDirectMessage != null) {
-                Platform.runLater(() -> onDirectMessage.onDirectMessage(fromEmail, msgId, epoch, text, false));
+                Platform.runLater(() -> onDirectMessage.onDirectMessage(fromEmail, msgId, epoch, text, false, 0L));
             }
         } else if ("PRIVATE_MSG".equals(cmd) && parts.length >= 6) {
             String fromEmail = parts[1].trim().toLowerCase();
             long epoch = parseEpoch(parts[3]);
             String msgId = parts[4];
             String text = decodeStr(parts[5]);
+            long expiresAtMs = parts.length >= 7 ? parseEpochOrZero(parts[6]) : 0L;
             if (onDirectMessage != null) {
-                Platform.runLater(() -> onDirectMessage.onDirectMessage(fromEmail, msgId, epoch, text, true));
+                Platform.runLater(() -> onDirectMessage.onDirectMessage(fromEmail, msgId, epoch, text, true, expiresAtMs));
             }
         } else if ("PRIVATE_SEEN".equals(cmd) && parts.length >= 4) {
             String fromUser = parts[1].trim().toLowerCase();
@@ -278,7 +298,8 @@ public class WaylinkSocketClient extends WebSocketClient {
             String chatKey = toKey.startsWith("group:") ? toKey : fromEmail;
             String preview = decodeStr(parts[3]);
             if (onPin != null) Platform.runLater(() -> onPin.onPin(chatKey, preview));
-        } else if ("MEDIA".equals(cmd) && parts.length >= 9) {
+        } else if (("MEDIA".equals(cmd) || "PRIVATE_MEDIA".equals(cmd)) && parts.length >= 9) {
+            boolean isPrivateMedia = "PRIVATE_MEDIA".equals(cmd);
             String fromEmail = parts[1].trim().toLowerCase();
             String toKey = parts[2].trim().toLowerCase();
             long epoch = parseEpoch(parts[3]);
@@ -286,7 +307,7 @@ public class WaylinkSocketClient extends WebSocketClient {
             String mediaType = parts[5];
             String fileName = decodeStr(parts[6]);
             String fileSize = parts[7];
-            if (isDangerousFileName(fileName) || parts[8].length() > 36 * 1024 * 1024) {
+            if (isDangerousFileName(fileName) || parts[8].length() > 24 * 1024 * 1024) {
                 return;
             }
             byte[] raw = gunzipBounded(Base64.getDecoder().decode(parts[8]), MAX_MEDIA_BYTES);
@@ -294,7 +315,7 @@ public class WaylinkSocketClient extends WebSocketClient {
             String savedPath = saveMediaBytes(fileName, raw);
             String chatKey = toKey.startsWith("group:") ? toKey : fromEmail;
             if (onMedia != null && savedPath != null) {
-                Platform.runLater(() -> onMedia.onMediaReceived(chatKey, fromEmail, msgId, epoch, mediaType, fileName, fileSize, savedPath));
+                Platform.runLater(() -> onMedia.onMediaReceived(chatKey, fromEmail, msgId, epoch, mediaType, fileName, fileSize, savedPath, isPrivateMedia));
             }
         } else if ("PROFILE_UPDATE".equals(cmd) && parts.length >= 7) {
             String email = parts[1].trim().toLowerCase();
@@ -367,11 +388,16 @@ public class WaylinkSocketClient extends WebSocketClient {
     }
 
     public void sendMedia(String fromEmail, String toEmail, long timestamp, String msgId, String mediaType, String fileName, String fileSize, byte[] bytes) {
+        sendMedia(fromEmail, toEmail, timestamp, msgId, mediaType, fileName, fileSize, bytes, false);
+    }
+
+    public void sendMedia(String fromEmail, String toEmail, long timestamp, String msgId, String mediaType, String fileName, String fileSize, byte[] bytes, boolean isPrivate) {
         if (!isOpen() || isDangerousFileName(fileName) || bytes == null || bytes.length > MAX_MEDIA_BYTES) return;
         byte[] gz = gzip(bytes);
         String nameB64 = encodeStr(fileName);
         String dataB64 = Base64.getEncoder().encodeToString(gz);
-        send("MEDIA|" + sanitizeToken(fromEmail).toLowerCase() + "|" + sanitizeToken(toEmail).toLowerCase() + "|" + timestamp + "|" + sanitizeToken(msgId) + "|" + sanitizeToken(mediaType) + "|" + nameB64 + "|" + sanitizeToken(fileSize) + "|" + dataB64);
+        String cmd = isPrivate ? "PRIVATE_MEDIA" : "MEDIA";
+        send(cmd + "|" + sanitizeToken(fromEmail).toLowerCase() + "|" + sanitizeToken(toEmail).toLowerCase() + "|" + timestamp + "|" + sanitizeToken(msgId) + "|" + sanitizeToken(mediaType) + "|" + nameB64 + "|" + sanitizeToken(fileSize) + "|" + dataB64);
     }
 
     public void broadcastProfileUpdate(Models.UserProfile user) {
@@ -401,16 +427,18 @@ public class WaylinkSocketClient extends WebSocketClient {
 
     private byte[] gunzipBounded(byte[] gzBytes, int maxBytes) {
         if (gzBytes == null || gzBytes.length > maxBytes) return null;
+        // SA-06: Enforce both hard max size and max decompression ratio to block gzip-bomb disk fills
+        long ratioLimit = Math.min(maxBytes, Math.max(256L * 1024L, (long) gzBytes.length * MAX_GZIP_RATIO));
         try (ByteArrayInputStream bis = new ByteArrayInputStream(gzBytes);
              GZIPInputStream gz = new GZIPInputStream(bis);
              ByteArrayOutputStream bos = new ByteArrayOutputStream()) {
             byte[] buf = new byte[8192];
-            int total = 0;
+            long total = 0;
             int read;
             while ((read = gz.read(buf)) != -1) {
                 total += read;
-                if (total > maxBytes) {
-                    throw new SecurityException("Decompressed payload exceeded maximum allowed size.");
+                if (total > ratioLimit || total > maxBytes) {
+                    throw new SecurityException("Decompressed payload exceeded safety bounds.");
                 }
                 bos.write(buf, 0, read);
             }
@@ -424,6 +452,10 @@ public class WaylinkSocketClient extends WebSocketClient {
 
     private long parseEpoch(String s) {
         try { return Long.parseLong(s); } catch (NumberFormatException e) { return System.currentTimeMillis(); }
+    }
+
+    private long parseEpochOrZero(String s) {
+        try { return Long.parseLong(s.trim()); } catch (Exception e) { return 0L; }
     }
 
     private String encodeStr(String s) {
@@ -453,11 +485,46 @@ public class WaylinkSocketClient extends WebSocketClient {
             if (!out.startsWith(baseDir)) {
                 throw new SecurityException("Blocked path traversal in media filename.");
             }
+            enforceMediaCacheQuota(baseDir, bytes.length);
             Files.write(out, bytes);
+            applyMarkOfTheWeb(out);
             return out.toString();
         } catch (Exception e) {
             return null;
         }
+    }
+
+    /** SA-04: Tags received files with Windows Mark-of-the-Web (ZoneId=3) so SmartScreen / Protected View applies. */
+    private static void applyMarkOfTheWeb(Path filePath) {
+        String os = System.getProperty("os.name", "").toLowerCase(Locale.ROOT);
+        if (!os.contains("win")) return;
+        try {
+            Path ads = Path.of(filePath.toString() + ":Zone.Identifier");
+            Files.writeString(ads, "[ZoneTransfer]\r\nZoneId=3\r\n", StandardCharsets.UTF_8);
+        } catch (Exception ignored) {}
+    }
+
+    /** SA-06: Keeps chatapp_media/ under MAX_MEDIA_CACHE_BYTES by evicting oldest cached files first. */
+    private static void enforceMediaCacheQuota(Path baseDir, long incomingBytes) {
+        try (var stream = Files.list(baseDir)) {
+            List<Path> files = stream.filter(Files::isRegularFile)
+                .filter(p -> !p.getFileName().toString().startsWith("avatar_"))
+                .sorted(Comparator.comparingLong(p -> {
+                    try { return Files.getLastModifiedTime(p).toMillis(); } catch (Exception e) { return 0L; }
+                }))
+                .toList();
+            long total = 0;
+            for (Path p : files) {
+                try { total += Files.size(p); } catch (Exception ignored) {}
+            }
+            for (Path p : files) {
+                if (total + incomingBytes <= MAX_MEDIA_CACHE_BYTES) break;
+                try {
+                    long sz = Files.size(p);
+                    if (Files.deleteIfExists(p)) total -= sz;
+                } catch (Exception ignored) {}
+            }
+        } catch (Exception ignored) {}
     }
 
     @Override

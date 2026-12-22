@@ -219,8 +219,17 @@ public class ChatApp extends Application {
             }
         );
         chatView.setUse24HourFormat(use24Hour);
+        chatView.setSecretChatTtlSec(currentUser.secretChatTtlSec);
         chatView.setOnStartCall(this::startOutgoingCall);
         contactsView.setOnStartCall(this::startOutgoingCall);
+
+        new Thread(() -> {
+            int persistedSec = CloudSession.getSecretChatTimerSeconds();
+            currentUser.secretChatTtlSec = persistedSec;
+            Platform.runLater(() -> {
+                if (chatView != null) chatView.setSecretChatTtlSec(persistedSec);
+            });
+        }).start();
 
         settingsView = new SettingsView(
             currentUser,
@@ -290,16 +299,16 @@ public class ChatApp extends Application {
             socketClient = CloudSession.ensureConnected();
             socketClient.setHandlers(
                 this::handleOnlineUsersUpdate,
-                (fromEmail, msgId, timestamp, text, isPrivate) ->
-                    chatView.receiveDirectMessage(fromEmail, msgId, timestamp, text, isPrivate),
+                (fromEmail, msgId, timestamp, text, isPrivate, expiresAtMs) ->
+                    chatView.receiveDirectMessage(fromEmail, msgId, timestamp, text, isPrivate, expiresAtMs),
                 (groupId, fromEmail, fromName, msgId, timestamp, text) ->
                     chatView.receiveGroupMessage(groupId, fromEmail, fromName, msgId, timestamp, text),
                 (fromUser, msgId, status) -> chatView.updateMessageStatus(fromUser, msgId, status),
                 (fromUser, msgId) -> chatView.handlePrivateSeen(fromUser, msgId),
                 (chatKey, preview) -> chatView.handleRemotePin(chatKey, preview),
                 (fromEmail, isTyping) -> chatView.handleTyping(fromEmail, isTyping),
-                (chatKey, fromEmail, msgId, timestamp, mediaType, fileName, fileSize, savedPath) ->
-                    chatView.receiveMediaMessage(chatKey, fromEmail, msgId, timestamp, mediaType, fileName, fileSize, savedPath),
+                (chatKey, fromEmail, msgId, timestamp, mediaType, fileName, fileSize, savedPath, isPrivate) ->
+                    chatView.receiveMediaMessage(chatKey, fromEmail, msgId, timestamp, mediaType, fileName, fileSize, savedPath, isPrivate),
                 this::handleRemoteProfileUpdate,
                 () -> primaryStage.setTitle("waylink \u2014 " + currentUser.username + " (Online)")
             );
@@ -425,7 +434,9 @@ public class ChatApp extends Application {
             );
             return;
         }
-        if (activeCallWindow != null && callId.equals(activeCallWindow.getCallId())) {
+        if (activeCallWindow != null
+            && callId.equals(activeCallWindow.getCallId())
+            && fromEmail.equalsIgnoreCase(activeCallWindow.getPeerEmail())) {
             activeCallWindow.handleSignal(signalType, payload);
         }
     }
@@ -521,6 +532,7 @@ public class ChatApp extends Application {
         this.activeTab = tab;
         switch (tab) {
             case CHAT -> {
+                chatView.setSecretChatTtlSec(currentUser.secretChatTtlSec);
                 chatView.refreshRecentChats();
                 contentArea.getChildren().setAll(chatView);
             }

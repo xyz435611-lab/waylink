@@ -6,6 +6,14 @@ import javax.crypto.spec.GCMParameterSpec;
 import javax.crypto.spec.PBEKeySpec;
 import javax.crypto.spec.SecretKeySpec;
 import java.io.IOException;
+import java.lang.foreign.Arena;
+import java.lang.foreign.FunctionDescriptor;
+import java.lang.foreign.Linker;
+import java.lang.foreign.MemoryLayout;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.SymbolLookup;
+import java.lang.foreign.ValueLayout;
+import java.lang.invoke.MethodHandle;
 import java.net.InetAddress;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.FileSystems;
@@ -95,42 +103,168 @@ public final class SessionStore {
 
     private static void restrictPermissions(Path path) {
         try {
+            boolean isDir = Files.isDirectory(path);
             if (FileSystems.getDefault().supportedFileAttributeViews().contains("posix")) {
-                Files.setPosixFilePermissions(path, EnumSet.of(
-                    PosixFilePermission.OWNER_READ,
-                    PosixFilePermission.OWNER_WRITE
-                ));
+                Set<PosixFilePermission> perms = isDir
+                    ? EnumSet.of(PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE, PosixFilePermission.OWNER_EXECUTE)
+                    : EnumSet.of(PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE);
+                Files.setPosixFilePermissions(path, perms);
             } else if (FileSystems.getDefault().supportedFileAttributeViews().contains("acl")) {
                 AclFileAttributeView view = Files.getFileAttributeView(path, AclFileAttributeView.class);
                 UserPrincipal owner = Files.getOwner(path);
                 if (view != null && owner != null) {
-                    AclEntry entry = AclEntry.newBuilder()
+                    AclEntry.Builder eb = AclEntry.newBuilder()
                         .setType(AclEntryType.ALLOW)
                         .setPrincipal(owner)
-                        .setPermissions(EnumSet.allOf(AclEntryPermission.class))
-                        .build();
-                    view.setAcl(List.of(entry));
+                        .setPermissions(EnumSet.allOf(AclEntryPermission.class));
+                    if (isDir) {
+                        eb.setFlags(AclEntryFlag.FILE_INHERIT, AclEntryFlag.DIRECTORY_INHERIT);
+                    }
+                    view.setAcl(List.of(eb.build()));
                 }
             }
-        } catch (Exception ignored) {}
+        } catch (Exception e) {
+            System.err.println("[waylink-vault] Warning: could not restrict permissions on " + path.getFileName() + ": " + e.getMessage());
+        }
+    }
+
+    private static final byte[] DPAPI_MAGIC = "DPAPI1:".getBytes(StandardCharsets.US_ASCII);
+    private static final int CRYPTPROTECT_UI_FORBIDDEN = 0x01;
+    private static final MemoryLayout DATA_BLOB_LAYOUT = MemoryLayout.structLayout(
+        ValueLayout.JAVA_INT.withName("cbData"),
+        MemoryLayout.paddingLayout(4),
+        ValueLayout.ADDRESS.withName("pbData")
+    );
+
+    private static boolean isWindows() {
+        return System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("win");
+    }
+
+    /** SA-07: Wraps vault key with native Windows DPAPI (CurrentUser scope) via Java FFM so offline disk theft cannot decrypt it. */
+    @SuppressWarnings("restricted")
+    private static byte[] dpapiProtect(byte[] plaintext) {
+        if (!isWindows() || plaintext == null || plaintext.length == 0) return null;
+        try (Arena arena = Arena.ofConfined()) {
+            Linker linker = Linker.nativeLinker();
+            SymbolLookup crypt32 = SymbolLookup.libraryLookup("Crypt32.dll", arena);
+            SymbolLookup kernel32 = SymbolLookup.libraryLookup("Kernel32.dll", arena);
+            MethodHandle protect = linker.downcallHandle(
+                crypt32.find("CryptProtectData").orElseThrow(),
+                FunctionDescriptor.of(ValueLayout.JAVA_INT,
+                    ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS,
+                    ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.JAVA_INT, ValueLayout.ADDRESS)
+            );
+            MethodHandle localFree = linker.downcallHandle(
+                kernel32.find("LocalFree").orElseThrow(),
+                FunctionDescriptor.of(ValueLayout.ADDRESS, ValueLayout.ADDRESS)
+            );
+
+            MemorySegment inBytes = arena.allocate(plaintext.length);
+            inBytes.copyFrom(MemorySegment.ofArray(plaintext));
+            MemorySegment inBlob = arena.allocate(DATA_BLOB_LAYOUT);
+            inBlob.set(ValueLayout.JAVA_INT, 0, plaintext.length);
+            inBlob.set(ValueLayout.ADDRESS, 8, inBytes);
+
+            MemorySegment outBlob = arena.allocate(DATA_BLOB_LAYOUT);
+            int ok = (int) protect.invoke(
+                inBlob, MemorySegment.NULL, MemorySegment.NULL,
+                MemorySegment.NULL, MemorySegment.NULL, CRYPTPROTECT_UI_FORBIDDEN, outBlob
+            );
+            if (ok == 0) return null;
+            int outLen = outBlob.get(ValueLayout.JAVA_INT, 0);
+            MemorySegment outPtr = outBlob.get(ValueLayout.ADDRESS, 8);
+            try {
+                if (outLen <= 0 || outPtr.equals(MemorySegment.NULL)) return null;
+                byte[] protectedBytes = outPtr.reinterpret(outLen).toArray(ValueLayout.JAVA_BYTE);
+                byte[] tagged = new byte[DPAPI_MAGIC.length + protectedBytes.length];
+                System.arraycopy(DPAPI_MAGIC, 0, tagged, 0, DPAPI_MAGIC.length);
+                System.arraycopy(protectedBytes, 0, tagged, DPAPI_MAGIC.length, protectedBytes.length);
+                return tagged;
+            } finally {
+                if (!outPtr.equals(MemorySegment.NULL)) {
+                    localFree.invoke(outPtr);
+                }
+            }
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    /** SA-07: Unwraps a DPAPI-protected vault key blob bound to the current Windows user account. */
+    @SuppressWarnings("restricted")
+    private static byte[] dpapiUnprotect(byte[] taggedBlob) {
+        if (!isWindows() || taggedBlob == null || taggedBlob.length <= DPAPI_MAGIC.length) return null;
+        for (int i = 0; i < DPAPI_MAGIC.length; i++) {
+            if (taggedBlob[i] != DPAPI_MAGIC[i]) return null;
+        }
+        int cipherLen = taggedBlob.length - DPAPI_MAGIC.length;
+        try (Arena arena = Arena.ofConfined()) {
+            Linker linker = Linker.nativeLinker();
+            SymbolLookup crypt32 = SymbolLookup.libraryLookup("Crypt32.dll", arena);
+            SymbolLookup kernel32 = SymbolLookup.libraryLookup("Kernel32.dll", arena);
+            MethodHandle unprotect = linker.downcallHandle(
+                crypt32.find("CryptUnprotectData").orElseThrow(),
+                FunctionDescriptor.of(ValueLayout.JAVA_INT,
+                    ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS,
+                    ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.JAVA_INT, ValueLayout.ADDRESS)
+            );
+            MethodHandle localFree = linker.downcallHandle(
+                kernel32.find("LocalFree").orElseThrow(),
+                FunctionDescriptor.of(ValueLayout.ADDRESS, ValueLayout.ADDRESS)
+            );
+
+            MemorySegment inBytes = arena.allocate(cipherLen);
+            inBytes.copyFrom(MemorySegment.ofArray(Arrays.copyOfRange(taggedBlob, DPAPI_MAGIC.length, taggedBlob.length)));
+            MemorySegment inBlob = arena.allocate(DATA_BLOB_LAYOUT);
+            inBlob.set(ValueLayout.JAVA_INT, 0, cipherLen);
+            inBlob.set(ValueLayout.ADDRESS, 8, inBytes);
+
+            MemorySegment outBlob = arena.allocate(DATA_BLOB_LAYOUT);
+            int ok = (int) unprotect.invoke(
+                inBlob, MemorySegment.NULL, MemorySegment.NULL,
+                MemorySegment.NULL, MemorySegment.NULL, CRYPTPROTECT_UI_FORBIDDEN, outBlob
+            );
+            if (ok == 0) return null;
+            int outLen = outBlob.get(ValueLayout.JAVA_INT, 0);
+            MemorySegment outPtr = outBlob.get(ValueLayout.ADDRESS, 8);
+            try {
+                if (outLen <= 0 || outPtr.equals(MemorySegment.NULL)) return null;
+                return outPtr.reinterpret(outLen).toArray(ValueLayout.JAVA_BYTE);
+            } finally {
+                if (!outPtr.equals(MemorySegment.NULL)) {
+                    localFree.invoke(outPtr);
+                }
+            }
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    private static void saveKeyFile(byte[] rawSeed) throws IOException {
+        byte[] wrapped = dpapiProtect(rawSeed);
+        Files.write(KEY_FILE, wrapped != null ? wrapped : rawSeed);
+        restrictPermissions(KEY_FILE);
     }
 
     private static byte[] loadOrCreateVaultKey() throws Exception {
         Files.createDirectories(DIR);
-        byte[] rawSeed;
+        restrictPermissions(DIR);
+        byte[] rawSeed = null;
         if (Files.exists(KEY_FILE)) {
-            rawSeed = Files.readAllBytes(KEY_FILE);
-            if (rawSeed.length < 32) {
-                rawSeed = new byte[32];
-                RNG.nextBytes(rawSeed);
-                Files.write(KEY_FILE, rawSeed);
-                restrictPermissions(KEY_FILE);
+            byte[] onDisk = Files.readAllBytes(KEY_FILE);
+            byte[] unwrapped = dpapiUnprotect(onDisk);
+            if (unwrapped != null && unwrapped.length >= 32) {
+                rawSeed = unwrapped;
+            } else if (onDisk.length == 32) {
+                // Transparently upgrade legacy plaintext .vault.key to DPAPI-protected storage
+                rawSeed = onDisk;
+                saveKeyFile(rawSeed);
             }
-        } else {
+        }
+        if (rawSeed == null || rawSeed.length < 32) {
             rawSeed = new byte[32];
             RNG.nextBytes(rawSeed);
-            Files.write(KEY_FILE, rawSeed);
-            restrictPermissions(KEY_FILE);
+            saveKeyFile(rawSeed);
         }
         String context = System.getProperty("user.name", "u") + "|"
             + System.getProperty("user.home", "h") + "|"

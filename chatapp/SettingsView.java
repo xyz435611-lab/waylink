@@ -121,7 +121,7 @@ public final class SettingsView extends BorderPane {
         java.util.List<SettingItem> prefItems = java.util.List.of(
             new SettingItem("notifications sounds alerts", settingRow(Icons.settingsBadgeIcon(Icons.BELL, Color.web("#FF453A")), "Notifications and Sounds", null,
                 this::showNotificationsDetail)),
-            new SettingItem("privacy security 2-step verification phone online", settingRow(Icons.settingsBadgeIcon(Icons.LOCK, Color.web("#6415D5")), "Privacy and Security", null,
+            new SettingItem("privacy security 2-step verification phone online secret chat timer auto-delete expire", settingRow(Icons.settingsBadgeIcon(Icons.LOCK, Color.web("#6415D5")), "Privacy and Security", null,
                 this::showPrivacyDetail)),
             new SettingItem("devices sessions active login terminate revoke ttl expiration auto-expire jwt", settingRow(Icons.settingsBadgeIcon(Icons.DEVICES, Color.web("#27E85A")), "Devices", null,
                 this::showDevicesDetail)),
@@ -293,7 +293,60 @@ public final class SettingsView extends BorderPane {
 
         ToggleSwitch lastSeen = new ToggleSwitch("Share Last Seen & Online Status", true);
 
-        VBox group = new VBox(14, twoFaToggle, hidePhoneToggle, lastSeen);
+        // Secret Chat Auto-Delete Timer (default 5 min)
+        Label timerTitle = new Label("Secret Chat Timer");
+        timerTitle.getStyleClass().add("row-title");
+        Label timerHint = new Label("Auto-delete secret chat messages from the database after:");
+        timerHint.getStyleClass().add("row-subtitle");
+        timerHint.setWrapText(true);
+
+        record TimerOption(String label, int seconds) {
+            @Override public String toString() { return label; }
+        }
+        java.util.List<TimerOption> timerOptions = java.util.List.of(
+            new TimerOption("5 min", 300),
+            new TimerOption("10 min", 600),
+            new TimerOption("30 min", 1800),
+            new TimerOption("3 hours", 10800),
+            new TimerOption("6 hours", 21600),
+            new TimerOption("1 day", 86400)
+        );
+        ComboBox<TimerOption> secretTimerBox = new ComboBox<>();
+        secretTimerBox.getItems().addAll(timerOptions);
+        secretTimerBox.setMaxWidth(Double.MAX_VALUE);
+        TimerOption initialOpt = timerOptions.stream()
+            .filter(o -> o.seconds() == currentUser.secretChatTtlSec)
+            .findFirst().orElse(timerOptions.get(0));
+        secretTimerBox.setValue(initialOpt);
+
+        Label timerStatusLbl = new Label("");
+        timerStatusLbl.setStyle("-fx-text-fill: #27E85A; -fx-font-size: 12px;");
+
+        final boolean[] loadingTimer = {true};
+        new Thread(() -> {
+            int persistedSec = CloudSession.getSecretChatTimerSeconds();
+            currentUser.secretChatTtlSec = persistedSec;
+            Platform.runLater(() -> {
+                TimerOption match = timerOptions.stream()
+                    .filter(o -> o.seconds() == persistedSec)
+                    .findFirst().orElse(timerOptions.get(0));
+                secretTimerBox.setValue(match);
+                loadingTimer[0] = false;
+            });
+        }).start();
+
+        secretTimerBox.setOnAction(e -> {
+            if (loadingTimer[0]) return;
+            TimerOption sel = secretTimerBox.getValue();
+            if (sel == null) return;
+            currentUser.secretChatTtlSec = sel.seconds();
+            CloudSession.setSecretChatTimerSeconds(sel.seconds());
+            timerStatusLbl.setText("Saved: Secret messages auto-delete after " + sel.label());
+        });
+
+        VBox secretTimerSection = new VBox(6, timerTitle, timerHint, secretTimerBox, timerStatusLbl);
+
+        VBox group = new VBox(14, twoFaToggle, hidePhoneToggle, lastSeen, new Separator(), secretTimerSection);
         group.getStyleClass().add("card-group");
         group.setPadding(new Insets(16));
 
@@ -386,6 +439,7 @@ public final class SettingsView extends BorderPane {
                                 localSess.deviceId(),
                                 SessionStore.getDeviceName(),
                                 localSess.lastIp(),
+                                "",
                                 localSess.lastLoginMs(),
                                 System.currentTimeMillis(),
                                 localSess.sessionExpiresAtMs(),
@@ -537,11 +591,22 @@ public final class SettingsView extends BorderPane {
         Label nameLbl = new Label(devTitle);
         nameLbl.getStyleClass().add("row-title");
 
-        String ipPart = (s.ipAddress() == null || s.ipAddress().isBlank()) ? "Unknown IP" : s.ipAddress();
+        String rawIp = (s.ipAddress() == null || s.ipAddress().isBlank()) ? "" : s.ipAddress().trim();
+        String rawLoc = (s.location() == null || s.location().isBlank()) ? "" : s.location().trim();
         String activePart = isCurrent ? "Online now" : ("Last active " + formatEpoch(s.lastActiveEpochMs()));
-        Label metaLbl = new Label("IP " + ipPart + " — " + activePart);
-        metaLbl.getStyleClass().add("row-subtitle");
-        metaLbl.setStyle(isCurrent
+
+        boolean needsLookup = rawLoc.isEmpty() || (isCurrent && isPrivateOrEmptyIp(rawIp));
+        String initialIpLocText = (isCurrent && isPrivateOrEmptyIp(rawIp))
+            ? "Detecting public IP & location..."
+            : formatIpLocationText(rawIp, rawLoc);
+        Label ipLocLbl = new Label(initialIpLocText);
+        ipLocLbl.getStyleClass().add("row-subtitle");
+        ipLocLbl.setStyle("-fx-font-size: 12px;");
+        ipLocLbl.setWrapText(true);
+
+        Label statusLbl = new Label(activePart);
+        statusLbl.getStyleClass().add("row-subtitle");
+        statusLbl.setStyle(isCurrent
             ? ("-fx-font-size: 12px; -fx-text-fill: " + (darkMode ? "#27E85A;" : "#15803D;"))
             : "-fx-font-size: 12px;");
 
@@ -549,7 +614,16 @@ public final class SettingsView extends BorderPane {
         expLbl.getStyleClass().add("row-subtitle");
         expLbl.setStyle("-fx-font-size: 11px;");
 
-        VBox infoCol = new VBox(2, nameLbl, metaLbl, expLbl);
+        if (needsLookup) {
+            resolveIpAndLocationAsync(rawIp, isCurrent, (resolvedIp, resolvedLoc) ->
+                Platform.runLater(() -> ipLocLbl.setText(formatIpLocationText(
+                    (resolvedIp != null && !resolvedIp.isBlank()) ? resolvedIp : rawIp,
+                    (resolvedLoc != null && !resolvedLoc.isBlank()) ? resolvedLoc : rawLoc
+                )))
+            );
+        }
+
+        VBox infoCol = new VBox(2, nameLbl, ipLocLbl, statusLbl, expLbl);
         Region spacer = new Region();
         HBox.setHgrow(spacer, Priority.ALWAYS);
 
@@ -559,6 +633,127 @@ public final class SettingsView extends BorderPane {
         }
         row.setAlignment(Pos.CENTER_LEFT);
         return row;
+    }
+
+    private static final java.util.concurrent.ConcurrentHashMap<String, String[]> CLIENT_GEO_CACHE = new java.util.concurrent.ConcurrentHashMap<>();
+    private static final java.util.regex.Pattern GEO_JSON_FIELD = java.util.regex.Pattern.compile("\"([a-zA-Z0-9_]+)\"\\s*:\\s*\"([^\"]*)\"");
+
+    private static String formatIpLocationText(String ip, String location) {
+        String ipText = (ip == null || ip.isBlank()) ? "Detecting IP..." : ("IP: " + ip);
+        if (location != null && !location.isBlank()) {
+            return ipText + "  |  " + location;
+        }
+        return ipText;
+    }
+
+    private static boolean isPrivateOrEmptyIp(String ip) {
+        if (ip == null || ip.isBlank()) return true;
+        String lower = ip.toLowerCase(java.util.Locale.ROOT);
+        if (lower.equals("0.0.0.0") || lower.equals("::1") || lower.equals("0:0:0:0:0:0:0:1")) return true;
+        if (lower.startsWith("127.") || lower.startsWith("10.") || lower.startsWith("192.168.") || lower.startsWith("169.254.")) return true;
+        if (lower.startsWith("fc") || lower.startsWith("fd") || lower.startsWith("fe80:")) return true;
+        if (lower.startsWith("172.")) {
+            String[] oct = lower.split("\\.");
+            if (oct.length >= 2) {
+                try {
+                    int second = Integer.parseInt(oct[1]);
+                    if (second >= 16 && second <= 31) return true;
+                } catch (NumberFormatException ignored) {}
+            }
+        }
+        return false;
+    }
+
+    private static void resolveIpAndLocationAsync(String ip, boolean isCurrent, java.util.function.BiConsumer<String, String> onResolved) {
+        boolean querySelf = isCurrent && isPrivateOrEmptyIp(ip);
+        if (!querySelf && (isPrivateOrEmptyIp(ip) || !ip.matches("^[0-9a-fA-F:.]{3,45}$"))) {
+            if (!isCurrent && isPrivateOrEmptyIp(ip)) {
+                onResolved.accept(ip, "Local Network");
+            }
+            return;
+        }
+        String cacheKey = querySelf ? "__SELF__" : ip;
+        String[] cached = CLIENT_GEO_CACHE.get(cacheKey);
+        if (cached != null) {
+            onResolved.accept(cached[0], cached[1]);
+            return;
+        }
+        Thread t = new Thread(() -> {
+            try {
+                String url = querySelf ? "https://ipwho.is/" : ("https://ipwho.is/" + ip);
+                java.net.http.HttpClient http = java.net.http.HttpClient.newBuilder()
+                    .connectTimeout(java.time.Duration.ofSeconds(4))
+                    .build();
+                java.net.http.HttpRequest req = java.net.http.HttpRequest.newBuilder(java.net.URI.create(url))
+                    .timeout(java.time.Duration.ofSeconds(4))
+                    .header("Accept", "application/json")
+                    .GET()
+                    .build();
+                java.net.http.HttpResponse<String> resp = http.send(req, java.net.http.HttpResponse.BodyHandlers.ofString(java.nio.charset.StandardCharsets.UTF_8));
+                if (resp.statusCode() == 200 && resp.body() != null && resp.body().matches("(?s).*\"success\"\\s*:\\s*true.*")) {
+                    String foundIp = ip;
+                    String city = "";
+                    String region = "";
+                    String country = "";
+                    java.util.regex.Matcher m = GEO_JSON_FIELD.matcher(resp.body());
+                    while (m.find()) {
+                        String k = m.group(1);
+                        String v = m.group(2).trim();
+                        if ("ip".equals(k) && !v.isEmpty()) foundIp = v;
+                        else if ("city".equals(k)) city = v;
+                        else if ("region".equals(k)) region = v;
+                        else if ("country".equals(k)) country = v;
+                    }
+                    java.util.List<String> parts = new java.util.ArrayList<>();
+                    if (!city.isEmpty()) parts.add(city);
+                    if (!region.isEmpty() && !region.equalsIgnoreCase(city)) parts.add(region);
+                    if (!country.isEmpty()) parts.add(country);
+                    String loc = String.join(", ", parts);
+                    if (!loc.isEmpty() || (foundIp != null && !foundIp.isBlank())) {
+                        CLIENT_GEO_CACHE.put(cacheKey, new String[]{foundIp == null ? "" : foundIp, loc});
+                        onResolved.accept(foundIp, loc);
+                        return;
+                    }
+                }
+                // SA-10: HTTPS-only fallback (ipapi.co) — never fall back to cleartext HTTP
+                String fbUrl = querySelf
+                    ? "https://ipapi.co/json/"
+                    : ("https://ipapi.co/" + ip + "/json/");
+                java.net.http.HttpRequest fbReq = java.net.http.HttpRequest.newBuilder(java.net.URI.create(fbUrl))
+                    .timeout(java.time.Duration.ofSeconds(4))
+                    .header("Accept", "application/json")
+                    .header("User-Agent", "WaylinkDesktop/2.0")
+                    .GET()
+                    .build();
+                java.net.http.HttpResponse<String> fbResp = http.send(fbReq, java.net.http.HttpResponse.BodyHandlers.ofString(java.nio.charset.StandardCharsets.UTF_8));
+                if (fbResp.statusCode() == 200 && fbResp.body() != null && !fbResp.body().contains("\"error\"")) {
+                    String foundIp = ip;
+                    String city = "";
+                    String region = "";
+                    String country = "";
+                    java.util.regex.Matcher m = GEO_JSON_FIELD.matcher(fbResp.body());
+                    while (m.find()) {
+                        String k = m.group(1);
+                        String v = m.group(2).trim();
+                        if ("ip".equals(k) && !v.isEmpty()) foundIp = v;
+                        else if ("city".equals(k)) city = v;
+                        else if ("region".equals(k)) region = v;
+                        else if ("country_name".equals(k)) country = v;
+                    }
+                    java.util.List<String> parts = new java.util.ArrayList<>();
+                    if (!city.isEmpty()) parts.add(city);
+                    if (!region.isEmpty() && !region.equalsIgnoreCase(city)) parts.add(region);
+                    if (!country.isEmpty()) parts.add(country);
+                    String loc = String.join(", ", parts);
+                    if (!loc.isEmpty() || (foundIp != null && !foundIp.isBlank())) {
+                        CLIENT_GEO_CACHE.put(cacheKey, new String[]{foundIp == null ? "" : foundIp, loc});
+                        onResolved.accept(foundIp, loc);
+                    }
+                }
+            } catch (Exception ignored) {}
+        }, "waylink-geo-lookup");
+        t.setDaemon(true);
+        t.start();
     }
 
     private static String ttlOptionForDays(int days) {

@@ -21,6 +21,7 @@ public class Models {
         String deviceId,
         String deviceName,
         String ipAddress,
+        String location,
         long createdAtEpochMs,
         long lastActiveEpochMs,
         long expiresAtEpochMs,
@@ -78,6 +79,8 @@ public class Models {
         public boolean verified;
         public boolean twoFactorEnabled;
         public boolean hidePhone;
+        public int secretChatTtlSec = 300;
+        public String pendingAuthChallenge = "";
 
         public UserProfile(String firstName, String lastName, String email, String phone,
                            String username, String country, String bio, String avatarPath,
@@ -216,6 +219,7 @@ public class Models {
         public boolean outgoing;
         public DeliveryStatus status;
         public boolean isPrivate;
+        public long expiresAtEpochMs;
         public String mediaType; // null, IMAGE, VIDEO, AUDIO, DOC, FILE
         public String attachmentName;
         public String attachmentSize;

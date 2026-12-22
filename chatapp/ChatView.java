@@ -52,6 +52,11 @@ public final class ChatView extends BorderPane {
     private VBox activeMessagesBox;
     private ScrollPane activeMsgScroll;
     private Label activeStatusLbl;
+    private int activeJumpUnreadCount = 0;
+    private StackPane activeJumpBtnWrap;
+    private Label activeJumpBadge;
+    private int secretChatTtlSec = 300;
+    private javafx.animation.Timeline secretExpiryTimer;
     private final Map<String, Node> bubbleNodeByMsgId = new HashMap<>();
     private boolean showingNewChatPicker = false;
     private boolean use24HourFormat = false;
@@ -85,6 +90,94 @@ public final class ChatView extends BorderPane {
         } else {
             showNewChatScreen();
         }
+        startSecretExpiryWatcher();
+    }
+
+    public void setSecretChatTtlSec(int ttlSec) {
+        this.secretChatTtlSec = ttlSec > 0 ? ttlSec : 300;
+        if (activeThread != null && activeThread.privateMode && !showingNewChatPicker) {
+            rightPane.getChildren().setAll(buildConversationPane(activeThread));
+        }
+    }
+
+    private static String formatSecretTimerLabel(int seconds) {
+        return switch (seconds) {
+            case 300 -> "5 min";
+            case 600 -> "10 min";
+            case 1800 -> "30 min";
+            case 10800 -> "3 hours";
+            case 21600 -> "6 hours";
+            case 86400 -> "1 day";
+            default -> Math.max(1, seconds / 60) + " min";
+        };
+    }
+
+    private static void configureIconButton(Button btn) {
+        if (btn == null) return;
+        btn.setFocusTraversable(false);
+        btn.setMnemonicParsing(false);
+    }
+
+    private boolean isAtOrNearBottom(ScrollPane scroll, VBox contentBox) {
+        if (scroll == null || contentBox == null) return true;
+        double contentH = contentBox.getBoundsInLocal().getHeight();
+        double viewportH = scroll.getViewportBounds().getHeight();
+        if (contentH <= viewportH + 40) return true;
+        return scroll.getVvalue() >= 0.94;
+    }
+
+    private void scrollToBottom(ScrollPane scroll) {
+        if (scroll == null) return;
+        activeJumpUnreadCount = 0;
+        if (activeJumpBadge != null) {
+            activeJumpBadge.setVisible(false);
+            activeJumpBadge.setManaged(false);
+        }
+        if (activeJumpBtnWrap != null) {
+            activeJumpBtnWrap.setVisible(false);
+            activeJumpBtnWrap.setManaged(false);
+        }
+        Platform.runLater(() -> {
+            if (activeMessagesBox != null) activeMessagesBox.layout();
+            scroll.layout();
+            scroll.setVvalue(1.0);
+        });
+    }
+
+    private void startSecretExpiryWatcher() {
+        if (secretExpiryTimer != null) secretExpiryTimer.stop();
+        secretExpiryTimer = new javafx.animation.Timeline(new javafx.animation.KeyFrame(Duration.seconds(15), e -> {
+            long now = System.currentTimeMillis();
+            boolean activeChanged = false;
+            for (Models.ChatThread t : threads) {
+                boolean removed = t.secretMessages.removeIf(m -> m.expiresAtEpochMs > 0 && now >= m.expiresAtEpochMs);
+                if (removed && t == activeThread && t.privateMode && !showingNewChatPicker) {
+                    activeChanged = true;
+                }
+            }
+            if (activeChanged && activeThread != null) {
+                rightPane.getChildren().setAll(buildConversationPane(activeThread));
+                refreshRecentChats();
+            }
+        }));
+        secretExpiryTimer.setCycleCount(javafx.animation.Animation.INDEFINITE);
+        secretExpiryTimer.play();
+    }
+
+    private void loadSecretMessagesAsync(Models.ChatThread thread) {
+        if (thread == null || thread.contact.isGroup) return;
+        new Thread(() -> {
+            int ttl = CloudSession.getSecretChatTimerSeconds();
+            List<Models.Message> loaded = CloudSession.loadSecretMessages(currentUserEmail, thread.contact.id);
+            Platform.runLater(() -> {
+                this.secretChatTtlSec = ttl;
+                thread.secretMessages.clear();
+                thread.secretMessages.addAll(loaded);
+                if (activeThread == thread && thread.privateMode && !showingNewChatPicker) {
+                    rightPane.getChildren().setAll(buildConversationPane(thread));
+                }
+            });
+        }).start();
     }
 
     public void setSocketClient(WaylinkSocketClient socketClient) {
@@ -180,12 +273,17 @@ public final class ChatView extends BorderPane {
     }
 
     public void receiveDirectMessage(String fromEmail, String msgId, long timestamp, String text, boolean isPrivate) {
+        receiveDirectMessage(fromEmail, msgId, timestamp, text, isPrivate, 0L);
+    }
+
+    public void receiveDirectMessage(String fromEmail, String msgId, long timestamp, String text, boolean isPrivate, long expiresAtMs) {
         Models.ChatThread targetThread = findOrCreateThreadForSender(fromEmail);
         targetThread.contact.typing = false;
         Models.Message incoming = new Models.Message(msgId, "", timestamp, false, Models.DeliveryStatus.READ);
         Models.Message.decodeWireBody(text, incoming);
         incoming.isPrivate = isPrivate;
         if (isPrivate) {
+            incoming.expiresAtEpochMs = expiresAtMs > 0 ? expiresAtMs : (System.currentTimeMillis() + secretChatTtlSec * 1000L);
             targetThread.privateMode = true;
             targetThread.secretMessages.add(incoming);
         } else {
@@ -219,11 +317,23 @@ public final class ChatView extends BorderPane {
 
     public void receiveMediaMessage(String chatKey, String fromEmail, String msgId, long timestamp, String mediaType,
                                     String fileName, String fileSize, String savedPath) {
+        receiveMediaMessage(chatKey, fromEmail, msgId, timestamp, mediaType, fileName, fileSize, savedPath, false);
+    }
+
+    public void receiveMediaMessage(String chatKey, String fromEmail, String msgId, long timestamp, String mediaType,
+                                    String fileName, String fileSize, String savedPath, boolean isPrivate) {
         Models.ChatThread targetThread = findOrCreateThreadForSender(chatKey);
         targetThread.contact.typing = false;
         Models.Message incoming = Models.Message.media(msgId, mediaType, fileName, fileSize, savedPath, timestamp, false, Models.DeliveryStatus.READ, Color.web("#6415D5"));
         incoming.senderName = fromEmail;
-        targetThread.messages.add(incoming);
+        incoming.isPrivate = isPrivate;
+        if (isPrivate) {
+            incoming.expiresAtEpochMs = System.currentTimeMillis() + (secretChatTtlSec * 1000L);
+            targetThread.privateMode = true;
+            targetThread.secretMessages.add(incoming);
+        } else {
+            targetThread.messages.add(incoming);
+        }
         deliverIncomingToUi(targetThread, incoming, fromEmail);
     }
 
@@ -257,14 +367,31 @@ public final class ChatView extends BorderPane {
     }
 
     private void deliverIncomingToUi(Models.ChatThread targetThread, Models.Message incoming, String senderEmail) {
+        if (incoming.isPrivate && incoming.expiresAtEpochMs <= 0) {
+            incoming.expiresAtEpochMs = System.currentTimeMillis() + (secretChatTtlSec * 1000L);
+        }
         if (!showingNewChatPicker && activeThread == targetThread && activeMessagesBox != null
             && targetThread.privateMode == incoming.isPrivate) {
             if (targetThread.privateMode && targetThread.secretMessages.size() == 1) {
                 rightPane.getChildren().setAll(buildConversationPane(targetThread));
             } else {
+                boolean nearBottom = isAtOrNearBottom(activeMsgScroll, activeMessagesBox);
                 activeMessagesBox.getChildren().add(createBubbleRow(incoming, targetThread));
                 updateStatusLabel(activeStatusLbl, activeThread.contact);
-                Platform.runLater(() -> activeMsgScroll.setVvalue(1.0));
+                if (nearBottom) {
+                    scrollToBottom(activeMsgScroll);
+                } else {
+                    activeJumpUnreadCount++;
+                    if (activeJumpBadge != null) {
+                        activeJumpBadge.setText(String.valueOf(activeJumpUnreadCount));
+                        activeJumpBadge.setVisible(true);
+                        activeJumpBadge.setManaged(true);
+                    }
+                    if (activeJumpBtnWrap != null) {
+                        activeJumpBtnWrap.setVisible(true);
+                        activeJumpBtnWrap.setManaged(true);
+                    }
+                }
             }
             markMessageSeen(targetThread, incoming, senderEmail);
         } else {
@@ -279,14 +406,6 @@ public final class ChatView extends BorderPane {
         if (!thread.contact.isGroup && !msg.outgoing) {
             if (msg.isPrivate) {
                 socketClient.sendPrivateSeen(currentUserEmail, senderEmail, msg.msgId);
-                PauseTransition vanish = new PauseTransition(Duration.seconds(5));
-                vanish.setOnFinished(e -> {
-                    thread.secretMessages.remove(msg);
-                    thread.messages.remove(msg);
-                    if (activeThread == thread) rightPane.getChildren().setAll(buildConversationPane(thread));
-                    refreshRecentChats();
-                });
-                vanish.play();
             } else {
                 socketClient.sendReadReceipt(currentUserEmail, senderEmail, msg.msgId);
             }
@@ -307,6 +426,9 @@ public final class ChatView extends BorderPane {
         found.privateMode = secretMode;
         showingNewChatPicker = false;
         selectThread(found);
+        if (secretMode) {
+            loadSecretMessagesAsync(found);
+        }
     }
 
     public void shareContactTo(Models.Contact sharedContact, Models.Contact recipient) {
@@ -411,11 +533,13 @@ public final class ChatView extends BorderPane {
 
         Button groupBtn = new Button("", Icons.svg(Icons.GROUP_ADD, 16, Color.web("#6415D5")));
         groupBtn.getStyleClass().add("secondary-btn");
+        configureIconButton(groupBtn);
         groupBtn.setTooltip(new Tooltip("Create Group"));
         groupBtn.setOnAction(e -> showCreateGroupDialog());
 
         Button newChatBtn = new Button("New Chat", Icons.svg(Icons.NEW_CHAT, 14, Color.web("#27E85A")));
         newChatBtn.getStyleClass().add("secondary-btn");
+        configureIconButton(newChatBtn);
         newChatBtn.setOnAction(e -> showNewChatScreen());
 
         Region spacer = new Region();
@@ -773,6 +897,7 @@ public final class ChatView extends BorderPane {
 
         Button backChatsBtn = new Button("Chats", Icons.svg(Icons.CHEVRON_LEFT, 18, Color.web("#27E85A")));
         backChatsBtn.getStyleClass().add("link-btn");
+        configureIconButton(backChatsBtn);
         backChatsBtn.setOnAction(e -> showNewChatScreen());
 
         Label contactName = new Label(thread.contact.getFullName());
@@ -792,6 +917,7 @@ public final class ChatView extends BorderPane {
         Button privateBtn = new Button();
         privateBtn.setGraphic(Icons.svg(Icons.LOCK, 18, thread.privateMode ? Color.web("#27E85A") : Color.web("#8E92A4")));
         privateBtn.getStyleClass().add("icon-btn");
+        configureIconButton(privateBtn);
         privateBtn.setTooltip(new Tooltip(thread.privateMode ? "Exit Secret Chat" : "Secret Chat"));
         privateBtn.setVisible(!thread.contact.isGroup);
         privateBtn.setManaged(!thread.contact.isGroup);
@@ -799,12 +925,16 @@ public final class ChatView extends BorderPane {
             thread.privateMode = !thread.privateMode;
             rightPane.getChildren().setAll(buildConversationPane(thread));
             refreshRecentChats();
+            if (thread.privateMode) {
+                loadSecretMessagesAsync(thread);
+            }
         });
 
         // Add group member & Leave Group buttons (only groups)
         Button addMemberBtn = new Button();
         addMemberBtn.setGraphic(Icons.svg(Icons.GROUP_ADD, 18, Color.web("#27E85A")));
         addMemberBtn.getStyleClass().add("icon-btn");
+        configureIconButton(addMemberBtn);
         addMemberBtn.setTooltip(new Tooltip("Add Member to Group"));
         addMemberBtn.setVisible(thread.contact.isGroup);
         addMemberBtn.setManaged(thread.contact.isGroup);
@@ -812,6 +942,7 @@ public final class ChatView extends BorderPane {
 
         Button leaveGroupBtn = new Button("Leave");
         leaveGroupBtn.getStyleClass().add("danger-btn");
+        configureIconButton(leaveGroupBtn);
         leaveGroupBtn.setStyle("-fx-font-size: 12px; -fx-padding: 4 8 4 8;");
         leaveGroupBtn.setVisible(thread.contact.isGroup);
         leaveGroupBtn.setManaged(thread.contact.isGroup);
@@ -820,18 +951,21 @@ public final class ChatView extends BorderPane {
         Button mediaLinksBtn = new Button();
         mediaLinksBtn.setGraphic(Icons.svg(Icons.LINK, 18, Color.web("#8E92A4")));
         mediaLinksBtn.getStyleClass().add("icon-btn");
+        configureIconButton(mediaLinksBtn);
         mediaLinksBtn.setTooltip(new Tooltip("Shared Media & Links"));
         mediaLinksBtn.setOnAction(e -> openSharedMediaDialog(thread.contact));
 
         Button videoCallBtn = new Button();
         videoCallBtn.setGraphic(Icons.svg(Icons.VIDEO_CALL, 20, Color.web("#27E85A")));
         videoCallBtn.getStyleClass().add("icon-btn");
+        configureIconButton(videoCallBtn);
         videoCallBtn.setTooltip(new Tooltip("Video Call"));
         videoCallBtn.setOnAction(e -> showCallAlert(thread.contact, true));
 
         Button callBtn = new Button();
         callBtn.setGraphic(Icons.svg(Icons.CALL, 18, Color.web("#6415D5")));
         callBtn.getStyleClass().add("icon-btn");
+        configureIconButton(callBtn);
         callBtn.setTooltip(new Tooltip("Voice Call"));
         callBtn.setOnAction(e -> showCallAlert(thread.contact, false));
 
@@ -866,12 +1000,13 @@ public final class ChatView extends BorderPane {
         }
 
         if (thread.privateMode) {
-            Label pLbl = new Label("Secret Chat Active — Isolated session, messages auto-delete after being seen.");
+            Label pLbl = new Label("Secret Chat Active — Isolated session, messages auto-delete after " + formatSecretTimerLabel(secretChatTtlSec) + ".");
             pLbl.setStyle("-fx-text-fill: #E9D5FF; -fx-font-size: 12px;");
             Region pSpacer = new Region();
             HBox.setHgrow(pSpacer, Priority.ALWAYS);
             Button exitSecretBtn = new Button("Exit Secret Chat");
             exitSecretBtn.getStyleClass().add("secondary-btn");
+            configureIconButton(exitSecretBtn);
             exitSecretBtn.setStyle("-fx-font-size: 11px; -fx-padding: 3 10 3 10;");
             exitSecretBtn.setOnAction(e -> {
                 thread.privateMode = false;
@@ -906,6 +1041,7 @@ public final class ChatView extends BorderPane {
             Button unpinBtn = new Button();
             unpinBtn.setGraphic(Icons.svg(Icons.CLOSE, 14, Color.web("#8E92A4")));
             unpinBtn.getStyleClass().add("icon-btn");
+            configureIconButton(unpinBtn);
             unpinBtn.setTooltip(new Tooltip("Unpin message"));
             unpinBtn.setOnAction(e -> {
                 if (thread.privateMode) {
@@ -941,6 +1077,7 @@ public final class ChatView extends BorderPane {
         Button cancelReplyBtn = new Button();
         cancelReplyBtn.setGraphic(Icons.svg(Icons.CLOSE, 14, Color.web("#8E92A4")));
         cancelReplyBtn.getStyleClass().add("icon-btn");
+        configureIconButton(cancelReplyBtn);
         cancelReplyBtn.setTooltip(new Tooltip("Cancel Reply"));
 
         HBox replyInnerBox = new HBox(10, Icons.replyIcon(darkMode, 16), replyTextCol, cancelReplyBtn);
@@ -967,12 +1104,54 @@ public final class ChatView extends BorderPane {
         msgScroll.getStyleClass().add("chat-canvas");
         this.activeMessagesBox = messagesBox;
         this.activeMsgScroll = msgScroll;
+        this.activeJumpUnreadCount = 0;
+
+        // Floating Jump-to-Bottom Button (green circle + downward arrow + outside-edge unread counter badge)
+        Button jumpBtn = new Button();
+        jumpBtn.setGraphic(Icons.svg(Icons.ARROW_DOWN, 20, darkMode ? Color.web("#121318") : Color.WHITE));
+        jumpBtn.getStyleClass().add("jump-bottom-btn");
+        configureIconButton(jumpBtn);
+        jumpBtn.setTooltip(new Tooltip("Jump to latest messages"));
+        jumpBtn.setOnAction(e -> scrollToBottom(msgScroll));
+
+        Label jumpBadge = new Label("0");
+        jumpBadge.getStyleClass().add("jump-bottom-badge");
+        jumpBadge.setMouseTransparent(true);
+        jumpBadge.setVisible(false);
+        jumpBadge.setManaged(false);
+
+        StackPane jumpWrap = new StackPane(jumpBtn, jumpBadge);
+        jumpWrap.setPickOnBounds(false);
+        jumpWrap.setMaxSize(Region.USE_PREF_SIZE, Region.USE_PREF_SIZE);
+        StackPane.setAlignment(jumpBtn, Pos.CENTER);
+        StackPane.setAlignment(jumpBadge, Pos.TOP_RIGHT);
+        StackPane.setMargin(jumpBadge, new Insets(-7, -7, 0, 0));
+        jumpWrap.setVisible(false);
+        jumpWrap.setManaged(false);
+        this.activeJumpBadge = jumpBadge;
+        this.activeJumpBtnWrap = jumpWrap;
+
+        msgScroll.vvalueProperty().addListener((obs, o, n) -> {
+            if (isAtOrNearBottom(msgScroll, messagesBox)) {
+                activeJumpUnreadCount = 0;
+                jumpBadge.setVisible(false);
+                jumpBadge.setManaged(false);
+                jumpWrap.setVisible(false);
+                jumpWrap.setManaged(false);
+            }
+        });
+
+        StackPane chatCenterStack = new StackPane(msgScroll, jumpWrap);
+        StackPane.setAlignment(jumpWrap, Pos.BOTTOM_RIGHT);
+        StackPane.setMargin(jumpWrap, new Insets(0, 18, 16, 0));
+
         List<Models.Message> visibleMessages = thread.activeMessages();
 
         // Composer with Cut/Copy/Paste context menu
         Button attachBtn = new Button();
         attachBtn.setGraphic(Icons.svg(Icons.ATTACH_FILE, 20, Color.web("#8E92A4")));
         attachBtn.getStyleClass().add("icon-btn");
+        configureIconButton(attachBtn);
         attachBtn.setTooltip(new Tooltip("Send Image, Video, Music, or Document"));
 
         javafx.scene.text.Font inputFont = javafx.scene.text.Font.font("Segoe UI", 14);
@@ -1055,6 +1234,7 @@ public final class ChatView extends BorderPane {
         Button emojiBtn = new Button();
         emojiBtn.setGraphic(Icons.svg(Icons.EMOJI, 20, Color.web("#8E92A4")));
         emojiBtn.getStyleClass().add("icon-btn");
+        configureIconButton(emojiBtn);
         emojiBtn.setOnAction(e -> EmojiPicker.show(emojiBtn, darkMode, em -> {
             input.appendText(em);
             input.requestFocus();
@@ -1069,6 +1249,7 @@ public final class ChatView extends BorderPane {
         Button actionBtn = new Button();
         actionBtn.setGraphic(Icons.svg(Icons.MIC, 20, Color.web("#8E92A4")));
         actionBtn.getStyleClass().add("icon-btn");
+        configureIconButton(actionBtn);
         actionBtn.setTooltip(new Tooltip("Record Voice Message"));
 
         HBox normalComposer = new HBox(10, attachBtn, inputWrap, actionBtn);
@@ -1088,6 +1269,7 @@ public final class ChatView extends BorderPane {
         Button previewPlayBtn = new Button();
         previewPlayBtn.setGraphic(previewIconCircle);
         previewPlayBtn.setStyle("-fx-background-color: transparent; -fx-padding: 0; -fx-cursor: hand;");
+        configureIconButton(previewPlayBtn);
         previewPlayBtn.setTooltip(new Tooltip("Play / Pause Voice Recording"));
         previewPlayBtn.setVisible(false);
         previewPlayBtn.setManaged(false);
@@ -1110,11 +1292,13 @@ public final class ChatView extends BorderPane {
         Button stopRecBtn = new Button();
         stopRecBtn.setGraphic(Icons.recordingStopIcon(24));
         stopRecBtn.getStyleClass().add("icon-btn");
+        configureIconButton(stopRecBtn);
         stopRecBtn.setTooltip(new Tooltip("Stop Recording"));
 
         Button deleteRecBtn = new Button();
         deleteRecBtn.setGraphic(Icons.svg(Icons.DELETE_TRASH, 18, Color.web("#FF453A")));
         deleteRecBtn.getStyleClass().add("icon-btn");
+        configureIconButton(deleteRecBtn);
         deleteRecBtn.setTooltip(new Tooltip("Discard Voice Recording"));
 
         Button sendRecBtn = Icons.sendIconButton("Send Voice Message", null);
@@ -1288,6 +1472,7 @@ public final class ChatView extends BorderPane {
                 outgoing.replyToPreview = snippet.length() > 80 ? snippet.substring(0, 77) + "..." : snippet;
             }
             if (thread.privateMode) {
+                outgoing.expiresAtEpochMs = now + (secretChatTtlSec * 1000L);
                 thread.secretMessages.add(outgoing);
             } else {
                 thread.messages.add(outgoing);
@@ -1297,7 +1482,7 @@ public final class ChatView extends BorderPane {
             }
             messagesBox.getChildren().add(createBubbleRow(outgoing, thread));
             refreshRecentChats();
-            Platform.runLater(() -> msgScroll.setVvalue(1.0));
+            scrollToBottom(msgScroll);
 
             if (socketClient != null && socketClient.isOpen()) {
                 String wireBody = Models.Message.encodeWireBody(outgoing);
@@ -1441,8 +1626,12 @@ public final class ChatView extends BorderPane {
         });
 
         pane.setTop(topStack);
-        pane.setCenter(msgScroll);
+        pane.setCenter(chatCenterStack);
         pane.setBottom(bottomContainer);
+        Platform.runLater(() -> {
+            scrollToBottom(msgScroll);
+            if (!thread.contact.blocked) input.requestFocus();
+        });
         return pane;
     }
 
@@ -1483,6 +1672,7 @@ public final class ChatView extends BorderPane {
             Models.Message att = Models.Message.media(null, mediaType, name, size, localCopy.toAbsolutePath().toString(), now, true, st, Color.web("#6415D5"));
             att.isPrivate = thread.privateMode;
             if (thread.privateMode) {
+                att.expiresAtEpochMs = now + (secretChatTtlSec * 1000L);
                 thread.secretMessages.add(att);
                 if (thread.secretMessages.size() == 1) messagesBox.getChildren().clear();
             } else {
@@ -1490,10 +1680,10 @@ public final class ChatView extends BorderPane {
             }
             messagesBox.getChildren().add(createBubbleRow(att, thread));
             refreshRecentChats();
-            Platform.runLater(() -> msgScroll.setVvalue(1.0));
+            scrollToBottom(msgScroll);
 
             if (socketClient != null && socketClient.isOpen()) {
-                socketClient.sendMedia(currentUserEmail, thread.contact.id, now, att.msgId, mediaType, name, size, bytes);
+                socketClient.sendMedia(currentUserEmail, thread.contact.id, now, att.msgId, mediaType, name, size, bytes, thread.privateMode);
             }
         } catch (Exception ex) {
             Alert a = new Alert(Alert.AlertType.ERROR, "Could not send file: " + ex.getMessage(), ButtonType.OK);
@@ -1563,7 +1753,7 @@ public final class ChatView extends BorderPane {
 
         Region sp = new Region();
         HBox.setHgrow(sp, Priority.ALWAYS);
-        HBox footer = new HBox(10, confirmSendBtn, sp, cancelBtn);
+        HBox footer = new HBox(10, cancelBtn, sp, confirmSendBtn);
         footer.setAlignment(Pos.CENTER_LEFT);
 
         VBox content = new VBox(12, hdr, listView, footer);
@@ -1838,6 +2028,7 @@ public final class ChatView extends BorderPane {
         Button inlineReplyBtn = new Button();
         inlineReplyBtn.setGraphic(Icons.replyIcon(darkMode, 15));
         inlineReplyBtn.getStyleClass().add("hover-action-btn");
+        configureIconButton(inlineReplyBtn);
         inlineReplyBtn.setTooltip(new Tooltip("Reply"));
         inlineReplyBtn.setOnAction(e -> {
             if (activeReplyHandler != null) activeReplyHandler.accept(msg);
@@ -1846,6 +2037,7 @@ public final class ChatView extends BorderPane {
         Button emojiReplyBtn = new Button();
         emojiReplyBtn.setGraphic(Icons.svg(Icons.EMOJI, 15, Color.web(darkMode ? "#E5E7EB" : "#374151")));
         emojiReplyBtn.getStyleClass().add("hover-action-btn");
+        configureIconButton(emojiReplyBtn);
         emojiReplyBtn.setTooltip(new Tooltip("Emoji Reply"));
         emojiReplyBtn.setOnAction(e -> EmojiPicker.show(emojiReplyBtn, darkMode, em -> {
             if (activeEmojiReplyHandler != null) activeEmojiReplyHandler.accept(msg, em);
@@ -1899,14 +2091,18 @@ public final class ChatView extends BorderPane {
         );
         playPauseBtn.setGraphic(playCircle);
         playPauseBtn.setStyle("-fx-background-color: transparent; -fx-padding: 0; -fx-cursor: hand;");
+        configureIconButton(playPauseBtn);
 
-        Label timeLbl = new Label(msg.attachmentSize != null && !msg.attachmentSize.isBlank() ? "0:00" : "0:00");
+        double initialDurSec = MediaHelper.getWavDurationSeconds(msg.attachmentPath);
+        String[] totalDurText = { MediaHelper.formatDuration(initialDurSec) };
+        Label timeLbl = new Label(totalDurText[0]);
         timeLbl.getStyleClass().add("row-time");
 
         double[] speeds = {1.0, 1.5, 2.0};
         int[] speedIdx = {0};
         Button speedBtn = new Button("1x");
         speedBtn.getStyleClass().add("voice-speed-btn");
+        configureIconButton(speedBtn);
         speedBtn.setTooltip(new Tooltip("Playback Speed"));
 
         final javafx.scene.media.MediaPlayer[] localPlayer = {null};
@@ -1942,9 +2138,9 @@ public final class ChatView extends BorderPane {
                 mp.currentTimeProperty().addListener((obs, o, n) -> updateWaveFraction.run());
                 mp.setOnReady(() -> {
                     Duration tot = mp.getTotalDuration();
-                    if (tot != null && !tot.isUnknown()) {
-                        int ts = (int) Math.floor(tot.toSeconds());
-                        timeLbl.setText(String.format("%d:%02d", ts / 60, ts % 60));
+                    if (tot != null && !tot.isUnknown() && tot.toSeconds() > 0) {
+                        totalDurText[0] = MediaHelper.formatDuration(tot.toSeconds());
+                        if (!playing[0]) timeLbl.setText(totalDurText[0]);
                     }
                 });
                 mp.setOnEndOfMedia(() -> {
@@ -1954,8 +2150,10 @@ public final class ChatView extends BorderPane {
                     setIconPlay.run();
                     for (Rectangle r : waveBars) r.setFill(idleBarColor);
                     Duration tot = mp.getTotalDuration();
-                    int ts = tot != null && !tot.isUnknown() ? (int) Math.floor(tot.toSeconds()) : 0;
-                    timeLbl.setText(String.format("%d:%02d", ts / 60, ts % 60));
+                    if (tot != null && !tot.isUnknown() && tot.toSeconds() > 0) {
+                        totalDurText[0] = MediaHelper.formatDuration(tot.toSeconds());
+                    }
+                    timeLbl.setText(totalDurText[0]);
                 });
                 localPlayer[0] = mp;
             } catch (Exception ex) {
@@ -2098,7 +2296,7 @@ public final class ChatView extends BorderPane {
 
         Region sp = new Region();
         HBox.setHgrow(sp, Priority.ALWAYS);
-        HBox footer = new HBox(10, confirmSendBtn, sp, cancelBtn);
+        HBox footer = new HBox(10, cancelBtn, sp, confirmSendBtn);
         footer.setAlignment(Pos.CENTER_LEFT);
 
         VBox content = new VBox(12, hdr, listView, footer);
@@ -2137,11 +2335,25 @@ public final class ChatView extends BorderPane {
             if (!f.exists() || !f.isFile()) return;
             if (WaylinkSocketClient.isDangerousFileName(f.getName())) {
                 Alert warn = new Alert(Alert.AlertType.WARNING,
-                    "Opening executable or script files directly from chat is blocked for your safety.", ButtonType.OK);
+                    "Opening executable, script, or unsupported file types directly from chat is blocked for your safety.", ButtonType.OK);
                 warn.setHeaderText("Blocked Unsafe File");
                 ThemeHelper.styleDialog(warn, darkMode);
                 warn.showAndWait();
                 return;
+            }
+            // SA-04: Confirm before launching external applications for documents/archives/videos
+            String lower = f.getName().toLowerCase();
+            boolean isSafeInlineMedia = lower.endsWith(".png") || lower.endsWith(".jpg") || lower.endsWith(".jpeg")
+                || lower.endsWith(".gif") || lower.endsWith(".webp") || lower.endsWith(".mp3") || lower.endsWith(".wav");
+            if (!isSafeInlineMedia) {
+                Alert confirm = new Alert(Alert.AlertType.CONFIRMATION,
+                    "Open \"" + f.getName() + "\" using your system application?\n\nOnly open attachments from people you trust.",
+                    ButtonType.OK, ButtonType.CANCEL);
+                confirm.setHeaderText("Open External Attachment");
+                ThemeHelper.styleDialog(confirm, darkMode);
+                if (confirm.showAndWait().orElse(ButtonType.CANCEL) != ButtonType.OK) {
+                    return;
+                }
             }
             if (Desktop.isDesktopSupported()) Desktop.getDesktop().open(f);
         } catch (Exception ignored) {}

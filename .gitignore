@@ -11,3 +11,4 @@ pgdata/
 .agents/
 .impeccable/
 *.md
+security_audit.md

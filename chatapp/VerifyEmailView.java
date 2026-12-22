@@ -157,7 +157,7 @@ public final class VerifyEmailView extends StackPane {
             verifyBtn.setText("Verifying...");
             new Thread(() -> {
                 try {
-                    boolean ok = CloudSession.verifyCode(user.email, code);
+                    boolean ok = CloudSession.verifyCode(user.email, code, user.pendingAuthChallenge);
                     Platform.runLater(() -> {
                         verifyBtn.setDisable(false);
                         verifyBtn.setText("Verify & Enter Waylink");
@@ -185,7 +185,7 @@ public final class VerifyEmailView extends StackPane {
             resendBtn.setDisable(true);
             new Thread(() -> {
                 try {
-                    CloudSession.resendCode(user.email);
+                    CloudSession.resendCode(user.email, user.pendingAuthChallenge);
                     Platform.runLater(() -> {
                         resendBtn.setDisable(false);
                         statusLbl.setText("A new verification code was sent to " + user.email);
@@ -226,7 +226,7 @@ public final class VerifyEmailView extends StackPane {
             emailStatusLbl.setManaged(false);
             new Thread(() -> {
                 try {
-                    CloudSession.resendCode(user.email);
+                    CloudSession.resendCode(user.email, user.pendingAuthChallenge);
                     Platform.runLater(() -> {
                         sendVerifyBtn.setDisable(false);
                         sendVerifyBtn.setText("Verify");

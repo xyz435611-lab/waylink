@@ -90,6 +90,9 @@ public class CloudSession {
             user = parseUserProfile(f[2]);
         } else {
             user = parseUserProfile(f[f.length >= 2 ? 1 : 0]);
+            if (needsCode && f.length >= 3) {
+                user.pendingAuthChallenge = dec(f[2]);
+            }
         }
         return new LoginResult(user, needsCode);
     }
@@ -229,13 +232,14 @@ public class CloudSession {
         if (top.length > 1 && !top[1].isBlank()) {
             for (String item : top[1].split(";")) {
                 if (item.isBlank()) continue;
-                String[] f = item.split(",", 8);
+                String[] f = item.split(",", 9);
                 if (f.length < 8) continue;
                 list.add(new Models.DeviceSession(
                     parseLongSafe(f[0], 0L),
                     dec(f[1]),
                     dec(f[2]),
                     dec(f[3]),
+                    f.length > 8 ? dec(f[8]) : "",
                     parseLongSafe(f[4], 0L),
                     parseLongSafe(f[5], 0L),
                     parseLongSafe(f[6], 0L),
@@ -300,16 +304,26 @@ public class CloudSession {
         String avatarB64 = readAvatarB64(avatarPath);
         String res = c.callRpc("REGISTER", enc(email), enc(password), enc(username),
             enc(phone), enc(country), enc(bio), avatarB64);
-        return parseUserProfile(res);
+        String[] parts = res.split("\\|", 2);
+        Models.UserProfile user = parseUserProfile(parts[0]);
+        if (parts.length > 1) {
+            user.pendingAuthChallenge = dec(parts[1]);
+        }
+        return user;
     }
 
     public static boolean verifyCode(String email, String code) throws Exception {
+        return verifyCode(email, code, "");
+    }
+
+    public static boolean verifyCode(String email, String code, String challengeToken) throws Exception {
         WaylinkSocketClient c = ensureConnected();
         String res = c.callRpc("VERIFY",
             enc(email),
             enc(code),
             enc(SessionStore.getDeviceId()),
-            enc(SessionStore.getDeviceName())
+            enc(SessionStore.getDeviceName()),
+            enc(challengeToken == null ? "" : challengeToken)
         );
         // Server replies: VERIFIED|encJwt|encRefresh|sid|expiresAtMs|ttlDays|serializedUser
         String[] f = res.split("\\|", 7);
@@ -328,7 +342,11 @@ public class CloudSession {
     }
 
     public static void resendCode(String email) throws Exception {
-        ensureConnected().callRpc("RESEND", enc(email));
+        resendCode(email, "");
+    }
+
+    public static void resendCode(String email, String challengeToken) throws Exception {
+        ensureConnected().callRpc("RESEND", enc(email), enc(challengeToken == null ? "" : challengeToken));
     }
 
     public static void requestPasswordReset(String email) throws Exception {
@@ -433,6 +451,51 @@ public class CloudSession {
                 ensureConnected().callRpc("UPDATE_PRIVACY", enc(email), String.valueOf(twoFactor), String.valueOf(hidePhone));
             } catch (Exception ignored) {}
         }).start();
+    }
+
+    public static int getSecretChatTimerSeconds() {
+        try {
+            String res = ensureConnected().callRpc("GET_SECRET_TIMER");
+            if (res != null && !res.isBlank()) {
+                int v = Integer.parseInt(res.trim());
+                if (v > 0) return v;
+            }
+        } catch (Exception ignored) {}
+        return 300;
+    }
+
+    public static void setSecretChatTimerSeconds(int seconds) {
+        new Thread(() -> {
+            try {
+                ensureConnected().callRpc("SET_SECRET_TIMER", String.valueOf(seconds));
+            } catch (Exception ignored) {}
+        }).start();
+    }
+
+    public static List<Models.Message> loadSecretMessages(String userA, String userB) {
+        List<Models.Message> list = new ArrayList<>();
+        try {
+            String res = ensureConnected().callRpc("LOAD_SECRET_MESSAGES", enc(userA), enc(userB));
+            if (res == null || res.isBlank()) return list;
+            for (String item : res.split(";")) {
+                if (item.isBlank()) continue;
+                String[] f = item.split(",", 5);
+                if (f.length < 5) continue;
+                String msgId = dec(f[0]);
+                String sender = dec(f[1]);
+                boolean outgoing = sender.equalsIgnoreCase(userA);
+                String body = dec(f[2]);
+                long epoch = Long.parseLong(f[3]);
+                long expiresAt = Long.parseLong(f[4]);
+                Models.Message m = new Models.Message(msgId, "", epoch, outgoing, Models.DeliveryStatus.DELIVERED);
+                Models.Message.decodeWireBody(body, m);
+                m.senderName = sender;
+                m.isPrivate = true;
+                m.expiresAtEpochMs = expiresAt;
+                list.add(m);
+            }
+        } catch (Exception ignored) {}
+        return list;
     }
 
     public static void blockUser(String ownerEmail, String targetEmail) {
@@ -575,12 +638,11 @@ public class CloudSession {
 
     private static String readAvatarB64(String path) {
         if (path == null || path.isBlank()) return "";
-        try {
-            File f = new File(path);
-            if (f.exists() && f.length() <= 3 * 1024 * 1024) {
-                return Base64.getEncoder().encodeToString(Files.readAllBytes(f.toPath()));
-            }
-        } catch (Exception ignored) {}
+        // SA-13: Re-encode avatar to sanitized PNG to strip EXIF/GPS metadata & validate image format
+        byte[] cleanPng = MediaHelper.sanitizeAvatarToPngBytes(path);
+        if (cleanPng != null && cleanPng.length > 0 && cleanPng.length <= 3 * 1024 * 1024) {
+            return Base64.getEncoder().encodeToString(cleanPng);
+        }
         return "";
     }
 

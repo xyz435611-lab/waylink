@@ -34,7 +34,7 @@ public final class WelcomeView extends StackPane {
         Label tagline = new Label("Connect. Chat. Share");
         tagline.setStyle("-fx-font-size: 15px; -fx-font-weight: bold; -fx-text-fill: " + (dark ? "#27E85A;" : "#6415D5;"));
 
-        Label desc = new Label("Fast, encrypted messaging with real-time presence.");
+        Label desc = new Label("Fast, TLS-encrypted messaging with real-time presence.");
         desc.getStyleClass().add("login-subtitle");
         desc.setWrapText(true);
 

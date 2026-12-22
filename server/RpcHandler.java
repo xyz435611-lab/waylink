@@ -28,6 +28,9 @@ final class RpcHandler {
     private final RateLimiter authLimiter = new RateLimiter();
     private final RateLimiter otpLimiter = new RateLimiter();
     private final RateLimiter resendLimiter = new RateLimiter();
+    private final RateLimiter findLimiter = new RateLimiter();
+    private final RateLimiter groupLimiter = new RateLimiter();
+    private final RateLimiter callLogLimiter = new RateLimiter();
 
     RpcHandler(ServerDatabase db, RealtimeChatHandler chat) {
         this.db = db;
@@ -70,6 +73,9 @@ final class RpcHandler {
                 case "LOG_CALL"              -> handleLogCall(socket, requestId, frame);
                 case "LOAD_CALLS"            -> handleLoadCalls(socket, requestId, frame);
                 case "CLEAR_CALLS"           -> handleClearCalls(socket, requestId);
+                case "GET_SECRET_TIMER"      -> handleGetSecretTimer(socket, requestId);
+                case "SET_SECRET_TIMER"      -> handleSetSecretTimer(socket, requestId, frame);
+                case "LOAD_SECRET_MESSAGES"  -> handleLoadSecretMessages(socket, requestId, frame);
                 default                      -> sendError(socket, requestId, "Unsupported action");
             }
         } catch (Exception error) {
@@ -123,8 +129,23 @@ final class RpcHandler {
             }
 
             if (needsCode) {
+                // SA-02: Bind login 2FA/verification OTP strictly to this password-verified challenge
+                String loginChallenge = SecurityUtil.generateToken();
+                try (PreparedStatement ch = conn.prepareStatement("""
+                    UPDATE users
+                    SET login_challenge_hash = ?,
+                        login_challenge_expires_at = ?,
+                        verification_purpose = ?
+                    WHERE id = ?
+                """)) {
+                    ch.setString(1, SecurityUtil.hashToken(loginChallenge));
+                    ch.setTimestamp(2, Timestamp.from(Instant.now().plusSeconds(900)));
+                    ch.setString(3, verified ? "LOGIN_2FA" : "SIGNUP");
+                    ch.setLong(4, userId);
+                    ch.executeUpdate();
+                }
                 // VerifyEmailView triggers RESEND when the user clicks "Verify" so no duplicate email is sent here.
-                sendOk(socket, requestId, "true|" + userPayload);
+                sendOk(socket, requestId, "true|" + userPayload + "|" + encode(loginChallenge));
             } else {
                 String issuedTokens = chat.issueOrUpdateSession(socket, conn, userId, email, ttlDays, deviceId, deviceName);
                 sendOk(socket, requestId, "false|" + userPayload + "|" + issuedTokens);
@@ -147,7 +168,7 @@ final class RpcHandler {
         String bio = frame.decodedText(8, 500).trim();
         String avatarB64 = frame.size() > 9 ? frame.raw(9) : "";
 
-        if (avatarB64.length() > MAX_AVATAR_B64_CHARS) throw new RequestException("Avatar exceeds size limit.");
+        if (!isValidAvatarBase64(avatarB64)) throw new RequestException("Invalid avatar image format or size.");
         if (!email.contains("@") || email.length() < 5) {
             throw new RequestException("Please enter a valid email address.");
         }
@@ -159,11 +180,16 @@ final class RpcHandler {
         String firstName = username.replace("@", "");
         if (!firstName.isEmpty()) firstName = Character.toUpperCase(firstName.charAt(0)) + firstName.substring(1);
 
+        String signupChallenge = SecurityUtil.generateToken();
         try (Connection conn = db.borrow()) {
             conn.setAutoCommit(false);
             try {
-                try (PreparedStatement check = conn.prepareStatement(
-                    "SELECT 1 FROM users WHERE (email = ? OR username = ?) AND verified = TRUE")) {
+                try (PreparedStatement check = conn.prepareStatement("""
+                    SELECT 1 FROM users
+                    WHERE (email = ? OR username = ?)
+                      AND (verified = TRUE OR (created_at > CURRENT_TIMESTAMP - INTERVAL '10 minutes'
+                           AND (verification_expires_at IS NULL OR verification_expires_at > CURRENT_TIMESTAMP)))
+                """)) {
                     check.setString(1, email);
                     check.setString(2, username);
                     if (check.executeQuery().next()) {
@@ -178,8 +204,8 @@ final class RpcHandler {
                     clean.executeUpdate();
                 }
                 try (PreparedStatement ins = conn.prepareStatement("""
-                    INSERT INTO users (email, password_hash, first_name, last_name, phone, username, country, bio, avatar_b64, avatar_color, verified, two_factor_enabled, hide_phone, verification_attempts)
-                    VALUES (?, ?, ?, '', ?, ?, ?, ?, ?, '#6415D5', FALSE, TRUE, FALSE, 0)
+                    INSERT INTO users (email, password_hash, first_name, last_name, phone, username, country, bio, avatar_b64, avatar_color, verified, two_factor_enabled, hide_phone, verification_attempts, verification_purpose, login_challenge_hash, login_challenge_expires_at)
+                    VALUES (?, ?, ?, '', ?, ?, ?, ?, ?, '#6415D5', FALSE, TRUE, FALSE, 0, 'SIGNUP', ?, ?)
                 """)) {
                     ins.setString(1, email);
                     ins.setString(2, SecurityUtil.hashPassword(password));
@@ -189,6 +215,8 @@ final class RpcHandler {
                     ins.setString(6, country);
                     ins.setString(7, bio);
                     ins.setString(8, avatarB64);
+                    ins.setString(9, SecurityUtil.hashToken(signupChallenge));
+                    ins.setTimestamp(10, Timestamp.from(Instant.now().plusSeconds(900)));
                     ins.executeUpdate();
                 }
                 conn.commit();
@@ -204,7 +232,7 @@ final class RpcHandler {
         try (Connection conn = db.borrow(); PreparedStatement ps = conn.prepareStatement("SELECT * FROM users WHERE email = ?")) {
             ps.setString(1, email);
             ResultSet rs = ps.executeQuery();
-            if (rs.next()) sendOk(socket, requestId, serializeUser(rs, true));
+            if (rs.next()) sendOk(socket, requestId, serializeUser(rs, true) + "|" + encode(signupChallenge));
         }
     }
 
@@ -214,7 +242,11 @@ final class RpcHandler {
         String code = frame.decodedText(4, 16).trim();
         String deviceId = frame.size() > 5 ? frame.decodedText(5, 255).trim() : "";
         String deviceName = frame.size() > 6 ? frame.decodedText(6, 255).trim() : "Desktop";
+        String challengeToken = frame.size() > 7 ? frame.decodedText(7, 256).trim() : "";
         if (deviceId.isEmpty()) deviceId = "DEVICE-" + UUID.randomUUID();
+        if (challengeToken.isEmpty()) {
+            throw new RequestException("Verification session expired. Please sign in again.");
+        }
 
         if (!otpLimiter.allow("otp-ip:" + extractIp(socket), 60, 600_000L)
             || !otpLimiter.allow("otp-acct:" + email, 8, 600_000L)) {
@@ -224,15 +256,29 @@ final class RpcHandler {
         try (Connection conn = db.borrow()) {
             long userId = -1L;
             int ttlDays = 30;
+            // SA-02: Require password-verified login/signup challenge token & reject PASSWORD_RESET OTPs
             try (PreparedStatement consume = conn.prepareStatement("""
                 UPDATE users
-                SET verified = TRUE, verification_code_hash = NULL, verification_expires_at = NULL, verification_attempts = 0
-                WHERE email = ? AND verification_code_hash = ? AND verification_expires_at > CURRENT_TIMESTAMP AND verification_attempts < ?
+                SET verified = TRUE,
+                    verification_code_hash = NULL,
+                    verification_expires_at = NULL,
+                    verification_attempts = 0,
+                    verification_purpose = NULL,
+                    login_challenge_hash = NULL,
+                    login_challenge_expires_at = NULL
+                WHERE email = ?
+                  AND verification_code_hash = ?
+                  AND verification_expires_at > CURRENT_TIMESTAMP
+                  AND verification_attempts < ?
+                  AND verification_purpose IN ('SIGNUP', 'LOGIN_2FA')
+                  AND login_challenge_hash = ?
+                  AND login_challenge_expires_at > CURRENT_TIMESTAMP
                 RETURNING id, session_ttl_days
             """)) {
                 consume.setString(1, email);
                 consume.setString(2, SecurityUtil.hashToken(code));
                 consume.setInt(3, MAX_OTP_ATTEMPTS);
+                consume.setString(4, SecurityUtil.hashToken(challengeToken));
                 ResultSet rs = consume.executeQuery();
                 if (rs.next()) {
                     userId = rs.getLong("id");
@@ -245,10 +291,11 @@ final class RpcHandler {
                     UPDATE users
                     SET verification_attempts = verification_attempts + 1,
                         verification_code_hash = CASE WHEN verification_attempts + 1 >= ? THEN NULL ELSE verification_code_hash END
-                    WHERE email = ?
+                    WHERE email = ? AND login_challenge_hash = ?
                 """)) {
                     fail.setInt(1, MAX_OTP_ATTEMPTS);
                     fail.setString(2, email);
+                    fail.setString(3, SecurityUtil.hashToken(challengeToken));
                     fail.executeUpdate();
                 }
                 throw new RequestException("Invalid or expired verification code.");
@@ -322,6 +369,7 @@ final class RpcHandler {
                 throw new RequestException("SESSION_EXPIRED");
             }
 
+            long newExpSec = nowSec + JwtUtil.ACCESS_TTL_SECONDS;
             String newJwt = JwtUtil.createAccessToken(db.jwtSecretKey(), String.valueOf(userId), String.valueOf(sessionId), deviceId, nowSec);
             if (includeUserProfile) {
                 try (PreparedStatement sel = conn.prepareStatement("SELECT * FROM users WHERE id = ? AND verified = TRUE")) {
@@ -330,22 +378,26 @@ final class RpcHandler {
                     if (!rs.next()) throw new RequestException("SESSION_EXPIRED");
                     String email = rs.getString("email").trim().toLowerCase();
                     int ttlDays = rs.getInt("session_ttl_days") > 0 ? rs.getInt("session_ttl_days") : 30;
-                    chat.bindPrincipal(socket, new Principal(userId, email, sessionId, deviceId));
+                    chat.bindPrincipal(socket, new Principal(userId, email, sessionId, deviceId, newExpSec));
                     sendOk(socket, requestId, encode(newJwt) + "|" + encode(newRefresh) + "|" + sessionId + "|"
                         + expiresAt.getTime() + "|" + ttlDays + "|" + serializeUser(rs, true));
                 }
             } else {
                 String email = chat.lookupVerifiedEmail(userId);
                 if (email == null) throw new RequestException("SESSION_EXPIRED");
-                chat.bindPrincipal(socket, new Principal(userId, email, sessionId, deviceId));
+                chat.bindPrincipal(socket, new Principal(userId, email, sessionId, deviceId, newExpSec));
                 sendOk(socket, requestId, encode(newJwt) + "|" + encode(newRefresh) + "|" + expiresAt.getTime());
             }
         }
     }
 
     private void handleResend(WebSocket socket, String requestId, Frame frame) throws Exception {
-        frame.requireFields(4);
+        frame.requireFields(5);
         String email = frame.decodedEmail(3);
+        String challengeToken = frame.decodedText(4, 256).trim();
+        if (challengeToken.isEmpty()) {
+            throw new RequestException("Verification session expired. Please sign in again.");
+        }
         if (!resendLimiter.allow("resend-acct:" + email, 1, 45_000L)
             || !resendLimiter.allow("resend-ip:" + extractIp(socket), 40, 3_600_000L)) {
             throw new RequestException("Please wait before requesting another code.");
@@ -353,15 +405,29 @@ final class RpcHandler {
 
         String otpCode = SecurityUtil.generateVerificationCode();
         String username = null;
-        try (Connection conn = db.borrow(); PreparedStatement upd = conn.prepareStatement(
-            "UPDATE users SET verification_code_hash = ?, verification_expires_at = ?, verification_attempts = 0 WHERE email = ? RETURNING username")) {
+        // SA-02: Only allow RESEND when caller proves possession of an active password-verified/signup challenge
+        try (Connection conn = db.borrow(); PreparedStatement upd = conn.prepareStatement("""
+            UPDATE users
+            SET verification_code_hash = ?,
+                verification_expires_at = ?,
+                verification_attempts = 0,
+                verification_purpose = CASE WHEN verified = TRUE THEN 'LOGIN_2FA' ELSE 'SIGNUP' END
+            WHERE email = ?
+              AND login_challenge_hash = ?
+              AND login_challenge_expires_at > CURRENT_TIMESTAMP
+            RETURNING username
+        """)) {
             upd.setString(1, SecurityUtil.hashToken(otpCode));
             upd.setTimestamp(2, Timestamp.from(Instant.now().plusSeconds(600)));
             upd.setString(3, email);
+            upd.setString(4, SecurityUtil.hashToken(challengeToken));
             ResultSet rs = upd.executeQuery();
             if (rs.next()) username = rs.getString("username");
         }
-        if (username != null) EmailService.sendVerificationEmail(email, username, otpCode);
+        if (username == null) {
+            throw new RequestException("Verification session expired. Please sign in again.");
+        }
+        EmailService.sendVerificationEmail(email, username, otpCode);
         sendOk(socket, requestId, "SENT");
     }
 
@@ -383,6 +449,7 @@ final class RpcHandler {
             SET verification_code_hash = ?,
                 verification_expires_at = ?,
                 verification_attempts = 0,
+                verification_purpose = 'PASSWORD_RESET',
                 reset_token_hash = NULL,
                 reset_token_expires_at = NULL
             WHERE email = ? AND verified = TRUE
@@ -417,10 +484,12 @@ final class RpcHandler {
                 SET verification_code_hash = NULL,
                     verification_expires_at = NULL,
                     verification_attempts = 0,
+                    verification_purpose = NULL,
                     reset_token_hash = ?,
                     reset_token_expires_at = ?
                 WHERE email = ?
                   AND verified = TRUE
+                  AND verification_purpose = 'PASSWORD_RESET'
                   AND verification_code_hash = ?
                   AND verification_expires_at > CURRENT_TIMESTAMP
                   AND verification_attempts < ?
@@ -534,7 +603,7 @@ final class RpcHandler {
                 if (rs.next() && rs.getInt(1) > 0) ttlDays = rs.getInt(1);
             }
             try (PreparedStatement ps = conn.prepareStatement("""
-                SELECT id, device_id, device_name, ip_address, created_at, last_active_at, expires_at
+                SELECT id, device_id, device_name, ip_address, location, created_at, last_active_at, expires_at
                 FROM user_sessions
                 WHERE user_id = ? AND revoked = FALSE AND expires_at > CURRENT_TIMESTAMP
                 ORDER BY last_active_at DESC NULLS LAST, id DESC
@@ -543,6 +612,15 @@ final class RpcHandler {
                 ResultSet rs = ps.executeQuery();
                 while (rs.next()) {
                     long sid = rs.getLong("id");
+                    String ip = rs.getString("ip_address");
+                    String loc = rs.getString("location");
+                    if ((loc == null || loc.isBlank()) && ip != null && !ip.isBlank()) {
+                        if (isPrivateOrLoopbackIp(ip)) {
+                            loc = "Local Network";
+                        } else {
+                            chat.resolveLocationAsync(sid, ip);
+                        }
+                    }
                     if (rows.length() > 0) rows.append(";");
                     Timestamp created = rs.getTimestamp("created_at");
                     Timestamp active = rs.getTimestamp("last_active_at");
@@ -550,11 +628,12 @@ final class RpcHandler {
                     rows.append(sid).append(",")
                         .append(encode(rs.getString("device_id"))).append(",")
                         .append(encode(rs.getString("device_name"))).append(",")
-                        .append(encode(rs.getString("ip_address"))).append(",")
+                        .append(encode(ip)).append(",")
                         .append(created != null ? created.getTime() : 0L).append(",")
                         .append(active != null ? active.getTime() : 0L).append(",")
                         .append(expires != null ? expires.getTime() : 0L).append(",")
-                        .append(sid == actor.sessionId());
+                        .append(sid == actor.sessionId()).append(",")
+                        .append(encode(loc == null ? "" : loc));
                 }
             }
         }
@@ -630,6 +709,9 @@ final class RpcHandler {
     private void handleFindUser(WebSocket socket, String requestId, Frame frame) throws Exception {
         Principal actor = chat.requirePrincipal(socket);
         frame.requireFields(4);
+        if (!findLimiter.allow("find:" + actor.userId(), 20, 60_000L)) {
+            throw new RequestException("Too many searches. Please wait a moment.");
+        }
         String query = frame.decodedEmail(3);
         if (query.isEmpty()) throw new RequestException("NOT_FOUND");
         String usernameQuery = query.startsWith("@") ? query : "@" + query;
@@ -746,7 +828,7 @@ final class RpcHandler {
         String country = frame.decodedText(8, 100);
         String bio = frame.decodedText(9, 500);
         String avatarB64 = frame.size() > 10 ? frame.raw(10) : "";
-        if (avatarB64.length() > MAX_AVATAR_B64_CHARS) throw new RequestException("Avatar exceeds size limit.");
+        if (!isValidAvatarBase64(avatarB64)) throw new RequestException("Invalid avatar image format or size.");
 
         try (Connection conn = db.borrow(); PreparedStatement ps = conn.prepareStatement("""
             UPDATE users SET first_name = ?, last_name = ?, phone = ?, username = ?, country = ?, bio = ?, avatar_b64 = ?
@@ -822,10 +904,23 @@ final class RpcHandler {
     private void handleCreateGroup(WebSocket socket, String requestId, Frame frame) throws Exception {
         Principal actor = chat.requirePrincipal(socket);
         frame.requireFields(6);
+        if (!groupLimiter.allow("grp:" + actor.userId(), 10, 3_600_000L)) {
+            throw new RequestException("Too many groups created. Please try again later.");
+        }
         String groupName = frame.decodedText(4, 150).trim();
         if (groupName.isEmpty()) throw new RequestException("Group name required");
 
-        String[] members = frame.decodedText(5, 8192).split(",");
+        String[] rawMembers = frame.decodedText(5, 8192).split(",");
+        LinkedHashSet<String> validMembers = new LinkedHashSet<>();
+        for (String member : rawMembers) {
+            if (validMembers.size() >= 100) break;
+            String normalized = member.trim().toLowerCase();
+            if (normalized.isEmpty() || normalized.equals(actor.email())) continue;
+            // SA-05: Enforce bidirectional block check so blocked users cannot inject victims into groups
+            if (chat.isBlockedBetween(normalized, actor.email()) || chat.isBlockedBetween(actor.email(), normalized)) continue;
+            validMembers.add(normalized);
+        }
+
         String groupId = UUID.randomUUID().toString();
         try (Connection conn = db.borrow()) {
             conn.setAutoCommit(false);
@@ -837,19 +932,20 @@ final class RpcHandler {
                     ps.executeUpdate();
                 }
                 try (PreparedStatement pm = conn.prepareStatement(
-                    "INSERT INTO group_members (group_id, member_email, role) VALUES (?, ?, ?) ON CONFLICT DO NOTHING")) {
+                    "INSERT INTO group_members (group_id, member_email, role) VALUES (?, ?, ?) ON CONFLICT DO NOTHING");
+                     PreparedStatement exists = conn.prepareStatement(
+                    "SELECT 1 FROM users WHERE LOWER(email) = ? AND verified = TRUE")) {
                     pm.setString(1, groupId);
                     pm.setString(2, actor.email());
                     pm.setString(3, "OWNER");
                     pm.executeUpdate();
-                    for (String member : members) {
-                        String normalized = member.trim().toLowerCase();
-                        if (!normalized.isEmpty() && !normalized.equals(actor.email())) {
-                            pm.setString(1, groupId);
-                            pm.setString(2, normalized);
-                            pm.setString(3, "MEMBER");
-                            pm.executeUpdate();
-                        }
+                    for (String normalized : validMembers) {
+                        exists.setString(1, normalized);
+                        if (!exists.executeQuery().next()) continue;
+                        pm.setString(1, groupId);
+                        pm.setString(2, normalized);
+                        pm.setString(3, "MEMBER");
+                        pm.executeUpdate();
                     }
                 }
                 conn.commit();
@@ -870,12 +966,30 @@ final class RpcHandler {
         String groupId = frame.decodedId(3, 64);
         String newMember = frame.decodedEmail(4);
         if (!chat.isGroupAdminOrOwner(groupId, actor.email())) throw new RequestException("FORBIDDEN");
+        if (newMember.isEmpty() || newMember.equals(actor.email())) throw new RequestException("Invalid member");
+        // SA-05: Block check & prevent forced re-add after victim explicitly left the group
+        if (chat.isBlockedBetween(newMember, actor.email()) || chat.isBlockedBetween(actor.email(), newMember)) {
+            throw new RequestException("Cannot add this user to the group.");
+        }
 
-        try (Connection conn = db.borrow(); PreparedStatement ps = conn.prepareStatement(
-            "INSERT INTO group_members (group_id, member_email, role) VALUES (?, ?, 'MEMBER') ON CONFLICT DO NOTHING")) {
-            ps.setString(1, groupId);
-            ps.setString(2, newMember);
-            ps.executeUpdate();
+        try (Connection conn = db.borrow()) {
+            try (PreparedStatement exists = conn.prepareStatement("SELECT 1 FROM users WHERE LOWER(email) = ? AND verified = TRUE")) {
+                exists.setString(1, newMember);
+                if (!exists.executeQuery().next()) throw new RequestException("User not found.");
+            }
+            try (PreparedStatement left = conn.prepareStatement("SELECT 1 FROM group_left_members WHERE group_id = ? AND LOWER(member_email) = ?")) {
+                left.setString(1, groupId);
+                left.setString(2, newMember);
+                if (left.executeQuery().next()) {
+                    throw new RequestException("This user previously left the group and cannot be re-added.");
+                }
+            }
+            try (PreparedStatement ps = conn.prepareStatement(
+                "INSERT INTO group_members (group_id, member_email, role) VALUES (?, ?, 'MEMBER') ON CONFLICT DO NOTHING")) {
+                ps.setString(1, groupId);
+                ps.setString(2, newMember);
+                ps.executeUpdate();
+            }
         }
         sendOk(socket, requestId, "OK");
         chat.broadcastPresence();
@@ -885,11 +999,19 @@ final class RpcHandler {
         Principal actor = chat.requirePrincipal(socket);
         frame.requireFields(4);
         String groupId = frame.decodedId(3, 64);
-        try (Connection conn = db.borrow(); PreparedStatement ps = conn.prepareStatement(
-            "DELETE FROM group_members WHERE group_id = ? AND LOWER(member_email) = ?")) {
-            ps.setString(1, groupId);
-            ps.setString(2, actor.email());
-            ps.executeUpdate();
+        try (Connection conn = db.borrow()) {
+            try (PreparedStatement ps = conn.prepareStatement(
+                "DELETE FROM group_members WHERE group_id = ? AND LOWER(member_email) = ?")) {
+                ps.setString(1, groupId);
+                ps.setString(2, actor.email());
+                ps.executeUpdate();
+            }
+            try (PreparedStatement optOut = conn.prepareStatement(
+                "INSERT INTO group_left_members (group_id, member_email) VALUES (?, ?) ON CONFLICT DO NOTHING")) {
+                optOut.setString(1, groupId);
+                optOut.setString(2, actor.email());
+                optOut.executeUpdate();
+            }
         }
         sendOk(socket, requestId, "OK");
     }
@@ -920,6 +1042,9 @@ final class RpcHandler {
     private void handleLogCall(WebSocket socket, String requestId, Frame frame) throws Exception {
         Principal actor = chat.requirePrincipal(socket);
         frame.requireFields(9);
+        if (!callLogLimiter.allow("calllog:" + actor.userId(), 20, 600_000L)) {
+            throw new RequestException("Too many call log requests.");
+        }
         String callId = frame.decodedId(3, 64);
         String peer = frame.decodedEmail(4);
         boolean outgoing = frame.boolVal(5);
@@ -929,18 +1054,26 @@ final class RpcHandler {
         int durationSec = frame.size() > 9 ? (int) Math.max(0, Math.min(86_400, frame.longVal(9, 0))) : 0;
 
         if (peer.isEmpty() || peer.equals(actor.email())) throw new RequestException("Invalid call peer");
+        // SA-08: Reject forged call logs for blocked or unauthorized peers
+        if (chat.isBlockedBetween(peer, actor.email()) || chat.isBlockedBetween(actor.email(), peer)
+            || !chat.isAuthorizedPeerRelationship(actor.email(), peer)) {
+            sendOk(socket, requestId, "OK");
+            return;
+        }
         if (!"VOICE".equals(callType) && !"VIDEO".equals(callType)) callType = "VOICE";
         if (!Set.of("ANSWERED", "MISSED", "DECLINED", "CANCELLED").contains(outcome)) outcome = "CANCELLED";
 
         String caller = outgoing ? actor.email() : peer;
         String callee = outgoing ? peer : actor.email();
 
+        // SA-08: Verify participant ownership on conflict update so third parties cannot overwrite another pair's call
         try (Connection conn = db.borrow(); PreparedStatement ps = conn.prepareStatement("""
             INSERT INTO call_history (call_id, caller_email, callee_email, call_type, outcome, started_at, duration_sec)
             VALUES (?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT (call_id) DO UPDATE SET
                 outcome = CASE WHEN EXCLUDED.duration_sec >= call_history.duration_sec THEN EXCLUDED.outcome ELSE call_history.outcome END,
                 duration_sec = GREATEST(call_history.duration_sec, EXCLUDED.duration_sec)
+            WHERE LOWER(call_history.caller_email) = ? OR LOWER(call_history.callee_email) = ?
         """)) {
             ps.setString(1, callId);
             ps.setString(2, caller);
@@ -949,6 +1082,8 @@ final class RpcHandler {
             ps.setString(5, outcome);
             ps.setLong(6, startedAt);
             ps.setInt(7, durationSec);
+            ps.setString(8, actor.email());
+            ps.setString(9, actor.email());
             ps.executeUpdate();
         }
         sendOk(socket, requestId, "OK");
@@ -965,7 +1100,8 @@ final class RpcHandler {
                        u.first_name, u.last_name, u.username, u.avatar_color, u.avatar_b64
                 FROM call_history ch
                 LEFT JOIN users u ON LOWER(u.email) = CASE WHEN LOWER(ch.caller_email) = ? THEN LOWER(ch.callee_email) ELSE LOWER(ch.caller_email) END
-                WHERE LOWER(ch.caller_email) = ? OR LOWER(ch.callee_email) = ?
+                WHERE (LOWER(ch.caller_email) = ? AND COALESCE(ch.caller_cleared, FALSE) = FALSE)
+                   OR (LOWER(ch.callee_email) = ? AND COALESCE(ch.callee_cleared, FALSE) = FALSE)
                 ORDER BY ch.started_at DESC
                 LIMIT 100
               """
@@ -974,8 +1110,8 @@ final class RpcHandler {
                        u.first_name, u.last_name, u.username, u.avatar_color, u.avatar_b64
                 FROM call_history ch
                 LEFT JOIN users u ON LOWER(u.email) = CASE WHEN LOWER(ch.caller_email) = ? THEN LOWER(ch.callee_email) ELSE LOWER(ch.caller_email) END
-                WHERE (LOWER(ch.caller_email) = ? AND LOWER(ch.callee_email) = ?)
-                   OR (LOWER(ch.caller_email) = ? AND LOWER(ch.callee_email) = ?)
+                WHERE (LOWER(ch.caller_email) = ? AND LOWER(ch.callee_email) = ? AND COALESCE(ch.caller_cleared, FALSE) = FALSE)
+                   OR (LOWER(ch.caller_email) = ? AND LOWER(ch.callee_email) = ? AND COALESCE(ch.callee_cleared, FALSE) = FALSE)
                 ORDER BY ch.started_at DESC
                 LIMIT 100
               """;
@@ -1025,12 +1161,85 @@ final class RpcHandler {
 
     private void handleClearCalls(WebSocket socket, String requestId) throws Exception {
         Principal actor = chat.requirePrincipal(socket);
-        try (Connection conn = db.borrow(); PreparedStatement ps = conn.prepareStatement(
-            "DELETE FROM call_history WHERE LOWER(caller_email) = ? OR LOWER(callee_email) = ?")) {
-            ps.setString(1, actor.email());
-            ps.setString(2, actor.email());
-            ps.executeUpdate();
+        // SA-08: Soft-delete only the caller's own view; hard-delete only when both parties cleared
+        try (Connection conn = db.borrow()) {
+            try (PreparedStatement p1 = conn.prepareStatement("UPDATE call_history SET caller_cleared = TRUE WHERE LOWER(caller_email) = ?")) {
+                p1.setString(1, actor.email());
+                p1.executeUpdate();
+            }
+            try (PreparedStatement p2 = conn.prepareStatement("UPDATE call_history SET callee_cleared = TRUE WHERE LOWER(callee_email) = ?")) {
+                p2.setString(1, actor.email());
+                p2.executeUpdate();
+            }
+            try (PreparedStatement prune = conn.prepareStatement("DELETE FROM call_history WHERE caller_cleared = TRUE AND callee_cleared = TRUE")) {
+                prune.executeUpdate();
+            }
         }
         sendOk(socket, requestId, "OK");
+    }
+
+    private void handleGetSecretTimer(WebSocket socket, String requestId) throws Exception {
+        Principal actor = chat.requirePrincipal(socket);
+        int ttlSec = chat.lookupSecretChatTtlSec(actor.userId());
+        sendOk(socket, requestId, String.valueOf(ttlSec));
+    }
+
+    private void handleSetSecretTimer(WebSocket socket, String requestId, Frame frame) throws Exception {
+        Principal actor = chat.requirePrincipal(socket);
+        frame.requireFields(4);
+        int ttlSec;
+        try {
+            ttlSec = Integer.parseInt(frame.trimmed(3));
+        } catch (NumberFormatException e) {
+            throw new RequestException("Invalid secret chat timer value");
+        }
+        if (ttlSec != 300 && ttlSec != 600 && ttlSec != 1800 && ttlSec != 10800 && ttlSec != 21600 && ttlSec != 86400) {
+            throw new RequestException("Unsupported secret chat timer duration");
+        }
+        try (Connection conn = db.borrow();
+             PreparedStatement ps = conn.prepareStatement("UPDATE users SET secret_chat_ttl_sec = ? WHERE id = ?")) {
+            ps.setInt(1, ttlSec);
+            ps.setLong(2, actor.userId());
+            ps.executeUpdate();
+        }
+        sendOk(socket, requestId, String.valueOf(ttlSec));
+    }
+
+    private void handleLoadSecretMessages(WebSocket socket, String requestId, Frame frame) throws Exception {
+        Principal actor = chat.requirePrincipal(socket);
+        frame.requireFields(5);
+        String peer = frame.decodedEmail(4);
+        if (peer.isEmpty()) {
+            sendOk(socket, requestId, "");
+            return;
+        }
+        chat.purgeExpiredSecretMessages();
+        StringBuilder rows = new StringBuilder();
+        try (Connection conn = db.borrow();
+             PreparedStatement ps = conn.prepareStatement("""
+                 SELECT msg_id, sender_email, body, sent_epoch, expires_at
+                 FROM secret_messages
+                 WHERE expires_at > CURRENT_TIMESTAMP
+                   AND ((LOWER(sender_email) = ? AND LOWER(recipient_email) = ?)
+                     OR (LOWER(sender_email) = ? AND LOWER(recipient_email) = ?))
+                 ORDER BY id ASC
+                 LIMIT 200
+             """)) {
+            ps.setString(1, actor.email());
+            ps.setString(2, peer);
+            ps.setString(3, peer);
+            ps.setString(4, actor.email());
+            ResultSet rs = ps.executeQuery();
+            while (rs.next()) {
+                if (rows.length() > 0) rows.append(";");
+                Timestamp exp = rs.getTimestamp("expires_at");
+                rows.append(encode(rs.getString("msg_id"))).append(",")
+                    .append(encode(rs.getString("sender_email"))).append(",")
+                    .append(encode(rs.getString("body"))).append(",")
+                    .append(rs.getLong("sent_epoch")).append(",")
+                    .append(exp != null ? exp.getTime() : 0L);
+            }
+        }
+        sendOk(socket, requestId, rows.toString());
     }
 }

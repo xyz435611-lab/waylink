@@ -17,10 +17,14 @@ import java.util.Iterator;
 
 public class MediaHelper {
 
+    /**
+     * SA-13: Always re-encodes raster photos (JPEG/PNG/BMP) to strip EXIF/GPS camera metadata,
+     * and scales down large images to max 1280px.
+     */
     public static byte[] compressImageIfNeeded(File file) throws Exception {
         byte[] raw = Files.readAllBytes(file.toPath());
         String lower = file.getName().toLowerCase();
-        if (raw.length <= 400 * 1024 || lower.endsWith(".gif") || lower.endsWith(".webp")) {
+        if (lower.endsWith(".gif") || lower.endsWith(".webp")) {
             return raw;
         }
         BufferedImage src = ImageIO.read(file);
@@ -29,39 +33,83 @@ public class MediaHelper {
         int w = src.getWidth();
         int h = src.getHeight();
         int maxDim = 1280;
+        boolean preserveAlpha = lower.endsWith(".png");
+        int imgType = preserveAlpha ? BufferedImage.TYPE_INT_ARGB : BufferedImage.TYPE_INT_RGB;
+
+        int nw = w;
+        int nh = h;
         if (w > maxDim || h > maxDim) {
             double scale = Math.min((double) maxDim / w, (double) maxDim / h);
-            int nw = Math.max(1, (int) (w * scale));
-            int nh = Math.max(1, (int) (h * scale));
-            BufferedImage scaled = new BufferedImage(nw, nh, BufferedImage.TYPE_INT_RGB);
-            Graphics2D g = scaled.createGraphics();
-            g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR);
-            g.drawImage(src, 0, 0, nw, nh, null);
-            g.dispose();
-            src = scaled;
-        } else if (src.getType() != BufferedImage.TYPE_INT_RGB) {
-            BufferedImage rgb = new BufferedImage(w, h, BufferedImage.TYPE_INT_RGB);
-            Graphics2D g = rgb.createGraphics();
-            g.drawImage(src, 0, 0, Color.WHITE, null);
-            g.dispose();
-            src = rgb;
+            nw = Math.max(1, (int) (w * scale));
+            nh = Math.max(1, (int) (h * scale));
+        }
+
+        // Always redraw onto a clean BufferedImage to guarantee EXIF/GPS/XMP metadata removal
+        BufferedImage clean = new BufferedImage(nw, nh, imgType);
+        Graphics2D g = clean.createGraphics();
+        g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR);
+        if (!preserveAlpha) {
+            g.setColor(Color.WHITE);
+            g.fillRect(0, 0, nw, nh);
+        }
+        g.drawImage(src, 0, 0, nw, nh, null);
+        g.dispose();
+
+        if (preserveAlpha && raw.length <= 400 * 1024 && nw == w && nh == h) {
+            ByteArrayOutputStream pngOut = new ByteArrayOutputStream();
+            ImageIO.write(clean, "png", pngOut);
+            return pngOut.toByteArray();
         }
 
         Iterator<ImageWriter> writers = ImageIO.getImageWritersByFormatName("jpg");
-        if (!writers.hasNext()) return raw;
+        if (!writers.hasNext()) {
+            ByteArrayOutputStream pngOut = new ByteArrayOutputStream();
+            ImageIO.write(clean, "png", pngOut);
+            return pngOut.toByteArray();
+        }
         ImageWriter writer = writers.next();
         ByteArrayOutputStream bos = new ByteArrayOutputStream();
         try (ImageOutputStream ios = ImageIO.createImageOutputStream(bos)) {
             writer.setOutput(ios);
             ImageWriteParam param = writer.getDefaultWriteParam();
             param.setCompressionMode(ImageWriteParam.MODE_EXPLICIT);
-            param.setCompressionQuality(0.78f);
-            writer.write(null, new IIOImage(src, null, null), param);
+            param.setCompressionQuality(0.82f);
+            writer.write(null, new IIOImage(clean, null, null), param);
         } finally {
             writer.dispose();
         }
-        byte[] compressed = bos.toByteArray();
-        return compressed.length < raw.length ? compressed : raw;
+        return bos.toByteArray();
+    }
+
+    /** SA-13: Validates & re-encodes an avatar image to clean max-512px PNG with zero EXIF/GPS metadata. */
+    public static byte[] sanitizeAvatarToPngBytes(String path) {
+        if (path == null || path.isBlank()) return null;
+        try {
+            File f = new File(path);
+            if (!f.exists() || !f.isFile() || f.length() > 10L * 1024 * 1024) return null;
+            BufferedImage src = ImageIO.read(f);
+            if (src == null) return null;
+            int w = src.getWidth();
+            int h = src.getHeight();
+            int maxDim = 512;
+            int nw = w;
+            int nh = h;
+            if (w > maxDim || h > maxDim) {
+                double scale = Math.min((double) maxDim / w, (double) maxDim / h);
+                nw = Math.max(1, (int) (w * scale));
+                nh = Math.max(1, (int) (h * scale));
+            }
+            BufferedImage clean = new BufferedImage(nw, nh, BufferedImage.TYPE_INT_ARGB);
+            Graphics2D g = clean.createGraphics();
+            g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR);
+            g.drawImage(src, 0, 0, nw, nh, null);
+            g.dispose();
+            ByteArrayOutputStream bos = new ByteArrayOutputStream();
+            ImageIO.write(clean, "png", bos);
+            return bos.toByteArray();
+        } catch (Exception e) {
+            return null;
+        }
     }
 
     public static class VoiceRecorder {
@@ -167,6 +215,27 @@ public class MediaHelper {
             peaks[i] = 0.25 + 0.65 * Math.abs(Math.sin(i * 0.55 + 0.4));
         }
         return peaks;
+    }
+
+    public static double getWavDurationSeconds(String path) {
+        if (path == null || path.isBlank()) return 0.0;
+        File f = new File(path);
+        if (!f.exists() || f.length() <= 44) return 0.0;
+        try (AudioInputStream ais = AudioSystem.getAudioInputStream(f)) {
+            AudioFormat fmt = ais.getFormat();
+            long frames = ais.getFrameLength();
+            if (frames > 0 && fmt != null && fmt.getFrameRate() > 0) {
+                return frames / (double) fmt.getFrameRate();
+            }
+        } catch (Exception ignored) {}
+        // Fallback for standard 16kHz 16-bit mono PCM WAV recorded by VoiceRecorder
+        return Math.max(0.0, (f.length() - 44L) / 32000.0);
+    }
+
+    public static String formatDuration(double seconds) {
+        if (seconds <= 0.05) return "0:00";
+        int totalSec = Math.max(1, (int) Math.round(seconds));
+        return String.format("%d:%02d", totalSec / 60, totalSec % 60);
     }
 
     public static void playWav(String path) {
