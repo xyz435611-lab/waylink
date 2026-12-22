@@ -290,7 +290,7 @@ final class RealtimeChatHandler {
         return false;
     }
 
-    private boolean sendToUser(String email, String payload) {
+    boolean sendToUser(String email, String payload) {
         Set<WebSocket> sockets = onlineByEmail.get(email.toLowerCase());
         if (sockets == null || sockets.isEmpty()) return false;
         boolean delivered = false;
@@ -301,6 +301,10 @@ final class RealtimeChatHandler {
             }
         }
         return delivered;
+    }
+
+    void broadcastToGroup(String groupId, String senderEmail, String payload) {
+        fanOutToGroup(groupId, senderEmail, payload);
     }
 
     // ==================== REAL-TIME CHAT EVENTS ====================

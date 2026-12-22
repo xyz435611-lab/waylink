@@ -29,10 +29,11 @@ final class ServerProtocol {
     static final Set<String> ALLOWED_RTC_SIGNALS = Set.of("INVITE", "RINGING", "ACCEPT", "REJECT", "OFFER", "ANSWER", "ICE", "END");
 
     private static final Set<String> SAFE_ATTACHMENT_EXTENSIONS = Set.of(
-        ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp",
-        ".mp4", ".mov", ".mkv", ".webm", ".avi",
-        ".mp3", ".wav", ".ogg", ".m4a", ".flac",
-        ".pdf", ".txt", ".csv", ".docx", ".xlsx", ".pptx", ".odt", ".ods", ".odp", ".zip"
+        ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".heic", ".tiff",
+        ".mp4", ".mov", ".mkv", ".webm", ".avi", ".wmv", ".flv", ".3gp", ".m4v",
+        ".mp3", ".wav", ".aac", ".ogg", ".m4a", ".flac", ".wma", ".opus", ".amr",
+        ".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx", ".txt", ".csv", ".rtf", ".odt", ".ods", ".odp", ".md",
+        ".zip", ".rar", ".7z", ".json"
     );
 
     private static final Set<String> BLOCKED_EXTENSIONS = Set.of(

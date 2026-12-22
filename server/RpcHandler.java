@@ -76,6 +76,9 @@ final class RpcHandler {
                 case "GET_SECRET_TIMER"      -> handleGetSecretTimer(socket, requestId);
                 case "SET_SECRET_TIMER"      -> handleSetSecretTimer(socket, requestId, frame);
                 case "LOAD_SECRET_MESSAGES"  -> handleLoadSecretMessages(socket, requestId, frame);
+                case "DELETE_CHAT_HISTORY"   -> handleDeleteChatHistory(socket, requestId, frame);
+                case "DELETE_MESSAGE"        -> handleDeleteMessage(socket, requestId, frame);
+                case "EDIT_MESSAGE"          -> handleEditMessage(socket, requestId, frame);
                 default                      -> sendError(socket, requestId, "Unsupported action");
             }
         } catch (Exception error) {
@@ -778,14 +781,14 @@ final class RpcHandler {
             if (isGroup) {
                 if (!chat.isGroupMember(groupId, actor.email())) throw new RequestException("FORBIDDEN");
                 sql = """
-                    SELECT msg_id, sender_email, body, sent_epoch, status, media_type, media_name, media_size
-                    FROM (SELECT id, msg_id, sender_email, body, sent_epoch, status, media_type, media_name, media_size
+                    SELECT msg_id, sender_email, body, sent_epoch, status, media_type, media_name, media_size, COALESCE(edited, FALSE) AS edited
+                    FROM (SELECT id, msg_id, sender_email, body, sent_epoch, status, media_type, media_name, media_size, edited
                           FROM messages WHERE recipient_email = ? ORDER BY id DESC LIMIT 500) sub ORDER BY id ASC
                 """;
             } else {
                 sql = """
-                    SELECT msg_id, sender_email, body, sent_epoch, status, media_type, media_name, media_size
-                    FROM (SELECT id, msg_id, sender_email, body, sent_epoch, status, media_type, media_name, media_size
+                    SELECT msg_id, sender_email, body, sent_epoch, status, media_type, media_name, media_size, COALESCE(edited, FALSE) AS edited
+                    FROM (SELECT id, msg_id, sender_email, body, sent_epoch, status, media_type, media_name, media_size, edited
                           FROM messages WHERE (sender_email = ? AND recipient_email = ?) OR (sender_email = ? AND recipient_email = ?)
                           ORDER BY id DESC LIMIT 500) sub ORDER BY id ASC
                 """;
@@ -809,7 +812,8 @@ final class RpcHandler {
                         .append(encode(rs.getString("status"))).append(",")
                         .append(encode(rs.getString("media_type"))).append(",")
                         .append(encode(rs.getString("media_name"))).append(",")
-                        .append(encode(rs.getString("media_size")));
+                        .append(encode(rs.getString("media_size"))).append(",")
+                        .append(rs.getBoolean("edited"));
                 }
             }
         }
@@ -1217,7 +1221,7 @@ final class RpcHandler {
         StringBuilder rows = new StringBuilder();
         try (Connection conn = db.borrow();
              PreparedStatement ps = conn.prepareStatement("""
-                 SELECT msg_id, sender_email, body, sent_epoch, expires_at
+                 SELECT msg_id, sender_email, body, sent_epoch, expires_at, COALESCE(edited, FALSE) AS edited
                  FROM secret_messages
                  WHERE expires_at > CURRENT_TIMESTAMP
                    AND ((LOWER(sender_email) = ? AND LOWER(recipient_email) = ?)
@@ -1237,9 +1241,164 @@ final class RpcHandler {
                     .append(encode(rs.getString("sender_email"))).append(",")
                     .append(encode(rs.getString("body"))).append(",")
                     .append(rs.getLong("sent_epoch")).append(",")
-                    .append(exp != null ? exp.getTime() : 0L);
+                    .append(exp != null ? exp.getTime() : 0L).append(",")
+                    .append(rs.getBoolean("edited"));
             }
         }
         sendOk(socket, requestId, rows.toString());
+    }
+
+    // ==================== CHAT MANAGEMENT (DELETE HISTORY / DELETE MSG / EDIT MSG) ====================
+
+    private void handleDeleteChatHistory(WebSocket socket, String requestId, Frame frame) throws Exception {
+        Principal actor = chat.requirePrincipal(socket);
+        frame.requireFields(4);
+        String peer = frame.decodedEmail(3);
+        if (peer.isEmpty()) throw new RequestException("Invalid conversation");
+
+        boolean isGroup = peer.startsWith("group:");
+        try (Connection conn = db.borrow()) {
+            if (isGroup) {
+                String groupId = sanitizeId(peer.substring("group:".length()), 64);
+                if (!chat.isGroupMember(groupId, actor.email())) throw new RequestException("FORBIDDEN");
+                try (PreparedStatement ps = conn.prepareStatement("DELETE FROM messages WHERE recipient_email = ?")) {
+                    ps.setString(1, "group:" + groupId);
+                    ps.executeUpdate();
+                }
+                chat.broadcastToGroup(groupId, actor.email(), "CHAT_CLEARED|group:" + groupId);
+            } else {
+                try (PreparedStatement p1 = conn.prepareStatement("""
+                    DELETE FROM messages
+                    WHERE (LOWER(sender_email) = ? AND LOWER(recipient_email) = ?)
+                       OR (LOWER(sender_email) = ? AND LOWER(recipient_email) = ?)
+                """)) {
+                    p1.setString(1, actor.email());
+                    p1.setString(2, peer);
+                    p1.setString(3, peer);
+                    p1.setString(4, actor.email());
+                    p1.executeUpdate();
+                }
+                try (PreparedStatement p2 = conn.prepareStatement("""
+                    DELETE FROM secret_messages
+                    WHERE (LOWER(sender_email) = ? AND LOWER(recipient_email) = ?)
+                       OR (LOWER(sender_email) = ? AND LOWER(recipient_email) = ?)
+                """)) {
+                    p2.setString(1, actor.email());
+                    p2.setString(2, peer);
+                    p2.setString(3, peer);
+                    p2.setString(4, actor.email());
+                    p2.executeUpdate();
+                }
+                chat.sendToUser(peer, "CHAT_CLEARED|" + actor.email());
+            }
+        }
+        sendOk(socket, requestId, "OK");
+    }
+
+    private void handleDeleteMessage(WebSocket socket, String requestId, Frame frame) throws Exception {
+        Principal actor = chat.requirePrincipal(socket);
+        frame.requireFields(6);
+        String msgId = frame.decodedId(3, 64);
+        String peer = frame.decodedEmail(4);
+        boolean isPrivate = frame.boolVal(5);
+
+        boolean isGroup = peer.startsWith("group:");
+        int deleted;
+        try (Connection conn = db.borrow()) {
+            if (isPrivate) {
+                try (PreparedStatement ps = conn.prepareStatement("""
+                    DELETE FROM secret_messages
+                    WHERE msg_id = ? AND (LOWER(sender_email) = ? OR LOWER(recipient_email) = ?)
+                """)) {
+                    ps.setString(1, msgId);
+                    ps.setString(2, actor.email());
+                    ps.setString(3, actor.email());
+                    deleted = ps.executeUpdate();
+                }
+            } else if (isGroup) {
+                String groupId = sanitizeId(peer.substring("group:".length()), 64);
+                if (!chat.isGroupMember(groupId, actor.email())) throw new RequestException("FORBIDDEN");
+                boolean isAdmin = chat.isGroupAdminOrOwner(groupId, actor.email());
+                String sql = isAdmin
+                    ? "DELETE FROM messages WHERE msg_id = ? AND recipient_email = ?"
+                    : "DELETE FROM messages WHERE msg_id = ? AND recipient_email = ? AND LOWER(sender_email) = ?";
+                try (PreparedStatement ps = conn.prepareStatement(sql)) {
+                    ps.setString(1, msgId);
+                    ps.setString(2, "group:" + groupId);
+                    if (!isAdmin) ps.setString(3, actor.email());
+                    deleted = ps.executeUpdate();
+                }
+                if (deleted > 0) {
+                    chat.broadcastToGroup(groupId, actor.email(), "MSG_DELETED|group:" + groupId + "|" + msgId + "|false");
+                }
+                sendOk(socket, requestId, "OK");
+                return;
+            } else {
+                try (PreparedStatement ps = conn.prepareStatement("""
+                    DELETE FROM messages
+                    WHERE msg_id = ? AND (LOWER(sender_email) = ? OR LOWER(recipient_email) = ?)
+                """)) {
+                    ps.setString(1, msgId);
+                    ps.setString(2, actor.email());
+                    ps.setString(3, actor.email());
+                    deleted = ps.executeUpdate();
+                }
+            }
+        }
+        if (deleted > 0 && !peer.isEmpty() && !isGroup) {
+            chat.sendToUser(peer, "MSG_DELETED|" + actor.email() + "|" + msgId + "|" + isPrivate);
+        }
+        sendOk(socket, requestId, "OK");
+    }
+
+    private void handleEditMessage(WebSocket socket, String requestId, Frame frame) throws Exception {
+        Principal actor = chat.requirePrincipal(socket);
+        frame.requireFields(7);
+        String msgId = frame.decodedId(3, 64);
+        String peer = frame.decodedEmail(4);
+        String newBody = frame.decodedText(5, 32_768);
+        boolean isPrivate = frame.boolVal(6);
+        if (newBody.trim().isEmpty()) throw new RequestException("Message cannot be empty");
+
+        boolean isGroup = peer.startsWith("group:");
+        int updated;
+        try (Connection conn = db.borrow()) {
+            if (isPrivate) {
+                try (PreparedStatement ps = conn.prepareStatement("""
+                    UPDATE secret_messages SET body = ?, edited = TRUE
+                    WHERE msg_id = ? AND LOWER(sender_email) = ?
+                """)) {
+                    ps.setString(1, newBody);
+                    ps.setString(2, msgId);
+                    ps.setString(3, actor.email());
+                    updated = ps.executeUpdate();
+                }
+            } else {
+                if (isGroup) {
+                    String groupId = sanitizeId(peer.substring("group:".length()), 64);
+                    if (!chat.isGroupMember(groupId, actor.email())) throw new RequestException("FORBIDDEN");
+                }
+                // Strict ownership: only the original sender can edit their own text message
+                try (PreparedStatement ps = conn.prepareStatement("""
+                    UPDATE messages SET body = ?, edited = TRUE
+                    WHERE msg_id = ? AND LOWER(sender_email) = ? AND COALESCE(media_type, '') = ''
+                """)) {
+                    ps.setString(1, newBody);
+                    ps.setString(2, msgId);
+                    ps.setString(3, actor.email());
+                    updated = ps.executeUpdate();
+                }
+            }
+        }
+        if (updated == 0) {
+            throw new RequestException("You can only edit your own text messages.");
+        }
+        if (isGroup) {
+            String groupId = sanitizeId(peer.substring("group:".length()), 64);
+            chat.broadcastToGroup(groupId, actor.email(), "MSG_EDITED|group:" + groupId + "|" + msgId + "|" + encode(newBody) + "|false");
+        } else if (!peer.isEmpty()) {
+            chat.sendToUser(peer, "MSG_EDITED|" + actor.email() + "|" + msgId + "|" + encode(newBody) + "|" + isPrivate);
+        }
+        sendOk(socket, requestId, "OK");
     }
 }

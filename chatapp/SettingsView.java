@@ -127,8 +127,8 @@ public final class SettingsView extends BorderPane {
                 this::showDevicesDetail)),
             new SettingItem("blocked users unblock block", settingRow(Icons.settingsBadgeIcon(Icons.BLOCK, Color.web("#FF453A")), "Blocked Users", null,
                 this::showBlockedUsersDetail)),
-            new SettingItem("data storage media cache", settingRow(Icons.settingsBadgeIcon(Icons.STORAGE, Color.web("#27E85A")), "Data and Storage", null,
-                () -> showSimpleDetail("Data and Storage", "Auto-download media: Wi-Fi & Cellular"))),
+            new SettingItem("data storage media cache folder path drive audio video photos documents others", settingRow(Icons.settingsBadgeIcon(Icons.STORAGE, Color.web("#27E85A")), "Data and Storage", null,
+                this::showDataAndStorageDetail)),
             new SettingItem("appearance dark mode light theme time format 24-hour 12-hour clock", settingRow(Icons.settingsBadgeIcon(Icons.BRUSH, Color.web("#6415D5")), "Appearance & Time Format", null,
                 this::showAppearanceDetail))
         );
@@ -932,6 +932,166 @@ public final class SettingsView extends BorderPane {
             rec.peerUsername(), rec.peerAvatarPath(), "online", true, 0, rec.peerAvatarColor()
         );
         onStartCall.accept(peer, video);
+    }
+
+    private void showDataAndStorageDetail() {
+        VBox card = new VBox(16);
+        card.setPadding(new Insets(24));
+        card.setMaxWidth(560);
+
+        Label title = new Label("Data and Storage");
+        title.getStyleClass().add("header-title");
+        title.setStyle("-fx-font-size: 20px;");
+
+        Label desc = new Label("Configure where Waylink saves sent and received media files. Files are automatically organized into Audio, Video, Photos, Documents, and Others.");
+        desc.getStyleClass().add("row-subtitle");
+        desc.setWrapText(true);
+
+        String userKey = (currentUser.username != null && !currentUser.username.isBlank())
+            ? currentUser.username : currentUser.email;
+
+        // Error Banner (shown when both primary & fallback drives fail)
+        Label errorBanner = new Label();
+        errorBanner.setWrapText(true);
+        errorBanner.setStyle("-fx-background-color: rgba(255, 69, 58, 0.14); -fx-border-color: #FF453A; -fx-border-radius: 8; -fx-background-radius: 8; -fx-padding: 10 12 10 12; -fx-text-fill: #FF453A; -fx-font-size: 13px; -fx-font-weight: bold;");
+        errorBanner.setMaxWidth(Double.MAX_VALUE);
+
+        Label pathTitle = new Label("Media Storage Folder");
+        pathTitle.getStyleClass().add("row-title");
+
+        Label statusBadge = new Label();
+        statusBadge.setStyle("-fx-font-size: 11.5px; -fx-font-weight: bold;");
+
+        HBox pathHdr = new HBox(10, pathTitle, statusBadge);
+        pathHdr.setAlignment(Pos.CENTER_LEFT);
+
+        TextField pathDisplay = new TextField();
+        pathDisplay.setEditable(false);
+        pathDisplay.getStyleClass().add("login-field");
+        pathDisplay.setStyle("-fx-font-size: 12.5px;");
+
+        Label defaultHint = new Label("Default: " + MediaStorageManager.getDefaultMediaRoot(userKey));
+        defaultHint.getStyleClass().add("row-subtitle");
+        defaultHint.setStyle("-fx-font-size: 11.5px;");
+        defaultHint.setWrapText(true);
+
+        Button chooseBtn = new Button("Choose Folder...");
+        chooseBtn.getStyleClass().add("primary-btn");
+
+        Button openBtn = new Button("Open Folder");
+        openBtn.getStyleClass().add("secondary-btn");
+
+        Button resetBtn = new Button("Reset to Default");
+        resetBtn.getStyleClass().add("secondary-btn");
+
+        HBox btnRow = new HBox(10, chooseBtn, openBtn, resetBtn);
+        btnRow.setAlignment(Pos.CENTER_LEFT);
+
+        VBox locationGroup = new VBox(10, pathHdr, pathDisplay, defaultHint, btnRow);
+        locationGroup.getStyleClass().add("card-group");
+        locationGroup.setPadding(new Insets(16));
+
+        Label breakdownHdr = new Label("MEDIA SUBFOLDERS");
+        breakdownHdr.getStyleClass().add("section-header");
+
+        VBox statsGroup = new VBox(8);
+        statsGroup.getStyleClass().add("card-group");
+        statsGroup.setPadding(new Insets(14, 16, 14, 16));
+
+        Runnable refreshView = () -> {
+            boolean healthy = MediaStorageManager.isStorageHealthy();
+            java.nio.file.Path activeRoot = healthy ? MediaStorageManager.getActiveMediaRoot() : null;
+
+            if (!healthy) {
+                String err = MediaStorageManager.getLastErrorMessage();
+                errorBanner.setText(err.isBlank() ? MediaStorageManager.FAILURE_NOTICE : err);
+                errorBanner.setVisible(true);
+                errorBanner.setManaged(true);
+                statusBadge.setText("Unavailable");
+                statusBadge.setStyle("-fx-font-size: 11.5px; -fx-font-weight: bold; -fx-text-fill: #FF453A;");
+                pathDisplay.setText("No writable media folder available");
+                openBtn.setDisable(true);
+            } else {
+                errorBanner.setVisible(false);
+                errorBanner.setManaged(false);
+                if (MediaStorageManager.isUsingFallbackDrive()) {
+                    statusBadge.setText("Fallback Drive Active");
+                    statusBadge.setStyle("-fx-font-size: 11.5px; -fx-font-weight: bold; -fx-text-fill: #F59E0B;");
+                } else if (MediaStorageManager.hasCustomFolder(userKey)) {
+                    statusBadge.setText("Custom Folder");
+                    statusBadge.setStyle("-fx-font-size: 11.5px; -fx-font-weight: bold; -fx-text-fill: " + (darkMode ? "#27E85A;" : "#15803D;"));
+                } else {
+                    statusBadge.setText("Default Active");
+                    statusBadge.setStyle("-fx-font-size: 11.5px; -fx-font-weight: bold; -fx-text-fill: " + (darkMode ? "#27E85A;" : "#15803D;"));
+                }
+                pathDisplay.setText(activeRoot.toString());
+                openBtn.setDisable(false);
+            }
+
+            statsGroup.getChildren().clear();
+            long grandTotalBytes = 0L;
+            int grandTotalFiles = 0;
+            List<MediaStorageManager.FolderStat> stats = MediaStorageManager.getFolderStats();
+            for (int i = 0; i < stats.size(); i++) {
+                MediaStorageManager.FolderStat st = stats.get(i);
+                grandTotalBytes += st.totalBytes();
+                grandTotalFiles += st.fileCount();
+                if (i > 0) statsGroup.getChildren().add(new Separator());
+                Label catLbl = new Label(st.category());
+                catLbl.getStyleClass().add("row-title");
+                catLbl.setStyle("-fx-font-size: 13.5px;");
+                Region sp = new Region();
+                HBox.setHgrow(sp, Priority.ALWAYS);
+                Label meta = new Label(st.fileCount() + (st.fileCount() == 1 ? " file" : " files") + "  |  " + MediaStorageManager.formatBytes(st.totalBytes()));
+                meta.getStyleClass().add("row-subtitle");
+                HBox row = new HBox(10, catLbl, sp, meta);
+                row.setAlignment(Pos.CENTER_LEFT);
+                statsGroup.getChildren().add(row);
+            }
+            statsGroup.getChildren().add(new Separator());
+            Label totLbl = new Label("Total Stored Media");
+            totLbl.getStyleClass().add("row-title");
+            Region totSp = new Region();
+            HBox.setHgrow(totSp, Priority.ALWAYS);
+            Label totVal = new Label(grandTotalFiles + (grandTotalFiles == 1 ? " file" : " files") + "  |  " + MediaStorageManager.formatBytes(grandTotalBytes));
+            totVal.setStyle("-fx-font-size: 13px; -fx-font-weight: bold; -fx-text-fill: " + (darkMode ? "#27E85A;" : "#6415D5;"));
+            HBox totRow = new HBox(10, totLbl, totSp, totVal);
+            totRow.setAlignment(Pos.CENTER_LEFT);
+            statsGroup.getChildren().add(totRow);
+        };
+
+        chooseBtn.setOnAction(e -> {
+            javafx.stage.DirectoryChooser chooser = new javafx.stage.DirectoryChooser();
+            chooser.setTitle("Select Waylink Media Storage Folder");
+            java.nio.file.Path cur = MediaStorageManager.isStorageHealthy() ? MediaStorageManager.getActiveMediaRoot() : null;
+            if (cur != null && java.nio.file.Files.isDirectory(cur)) {
+                chooser.setInitialDirectory(cur.toFile());
+            }
+            java.io.File chosen = chooser.showDialog(getScene() != null ? getScene().getWindow() : null);
+            if (chosen != null) {
+                MediaStorageManager.setCustomFolder(userKey, chosen.toPath());
+                refreshView.run();
+            }
+        });
+
+        openBtn.setOnAction(e -> {
+            if (!MediaStorageManager.isStorageHealthy()) return;
+            try {
+                java.io.File dir = MediaStorageManager.getActiveMediaRoot().toFile();
+                if (dir.exists() && java.awt.Desktop.isDesktopSupported()) {
+                    java.awt.Desktop.getDesktop().open(dir);
+                }
+            } catch (Exception ignored) {}
+        });
+
+        resetBtn.setOnAction(e -> {
+            MediaStorageManager.resetToDefaultFolder(userKey);
+            refreshView.run();
+        });
+
+        refreshView.run();
+        card.getChildren().addAll(title, desc, errorBanner, locationGroup, breakdownHdr, statsGroup);
+        setRightCard(card);
     }
 
     private void showSimpleDetail(String heading, String bodyText) {

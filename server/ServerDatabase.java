@@ -233,6 +233,7 @@ final class ServerDatabase {
             """);
             st.execute("ALTER TABLE messages ADD COLUMN IF NOT EXISTS msg_id VARCHAR(64) DEFAULT ''");
             st.execute("ALTER TABLE messages ADD COLUMN IF NOT EXISTS status VARCHAR(16) DEFAULT 'SENT'");
+            st.execute("ALTER TABLE messages ADD COLUMN IF NOT EXISTS edited BOOLEAN DEFAULT FALSE");
             st.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_messages_msg_id_unique ON messages (msg_id) WHERE msg_id <> ''");
             st.execute("CREATE INDEX IF NOT EXISTS idx_messages_pair ON messages (sender_email, recipient_email, id)");
             st.execute("CREATE INDEX IF NOT EXISTS idx_messages_recipient ON messages (recipient_email, id)");
@@ -270,6 +271,7 @@ final class ServerDatabase {
             st.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_secret_messages_msg_id ON secret_messages (msg_id)");
             st.execute("CREATE INDEX IF NOT EXISTS idx_secret_messages_pair ON secret_messages (sender_email, recipient_email, id)");
             st.execute("CREATE INDEX IF NOT EXISTS idx_secret_messages_expires ON secret_messages (expires_at)");
+            st.execute("ALTER TABLE secret_messages ADD COLUMN IF NOT EXISTS edited BOOLEAN DEFAULT FALSE");
 
             st.execute("""
                 DO $$ BEGIN

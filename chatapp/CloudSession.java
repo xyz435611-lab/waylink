@@ -479,7 +479,7 @@ public class CloudSession {
             if (res == null || res.isBlank()) return list;
             for (String item : res.split(";")) {
                 if (item.isBlank()) continue;
-                String[] f = item.split(",", 5);
+                String[] f = item.split(",", 6);
                 if (f.length < 5) continue;
                 String msgId = dec(f[0]);
                 String sender = dec(f[1]);
@@ -492,6 +492,7 @@ public class CloudSession {
                 m.senderName = sender;
                 m.isPrivate = true;
                 m.expiresAtEpochMs = expiresAt;
+                m.edited = f.length > 5 && Boolean.parseBoolean(f[5]);
                 list.add(m);
             }
         } catch (Exception ignored) {}
@@ -562,7 +563,7 @@ public class CloudSession {
             if (res == null || res.isBlank()) return list;
             for (String item : res.split(";")) {
                 if (item.isBlank()) continue;
-                String[] f = item.split(",", 8);
+                String[] f = item.split(",", 9);
                 if (f.length < 8) continue;
                 String msgId = dec(f[0]);
                 String sender = dec(f[1]);
@@ -575,19 +576,49 @@ public class CloudSession {
                 String mediaType = dec(f[5]);
                 String mediaName = dec(f[6]);
                 String mediaSize = dec(f[7]);
+                boolean edited = f.length > 8 && Boolean.parseBoolean(f[8]);
                 if (!mediaType.isBlank()) {
-                    Models.Message m = Models.Message.media(msgId, mediaType, mediaName, mediaSize, "", epoch, outgoing, st, Color.web("#6415D5"));
+                    String localPath = MediaStorageManager.findSavedMedia(mediaName, mediaType);
+                    Models.Message m = Models.Message.media(msgId, mediaType, mediaName, mediaSize, localPath, epoch, outgoing, st, Color.web("#6415D5"));
                     m.senderName = sender;
                     list.add(m);
                 } else {
                     Models.Message m = new Models.Message(msgId, "", epoch, outgoing, st);
                     Models.Message.decodeWireBody(body, m);
                     m.senderName = sender;
+                    m.edited = edited;
                     list.add(m);
                 }
             }
         } catch (Exception ignored) {}
         return list;
+    }
+
+    public static boolean deleteChatHistory(String peerId) {
+        try {
+            ensureConnected().callRpc("DELETE_CHAT_HISTORY", enc(peerId));
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    public static boolean deleteMessage(String msgId, String peerId, boolean isPrivate) {
+        try {
+            ensureConnected().callRpc("DELETE_MESSAGE", enc(msgId), enc(peerId), String.valueOf(isPrivate));
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    public static boolean editMessage(String msgId, String peerId, String newWireBody, boolean isPrivate) {
+        try {
+            ensureConnected().callRpc("EDIT_MESSAGE", enc(msgId), enc(peerId), enc(newWireBody), String.valueOf(isPrivate));
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
     }
 
     public static void updateProfile(Models.UserProfile user) {
@@ -651,17 +682,7 @@ public class CloudSession {
         try {
             byte[] decoded = Base64.getDecoder().decode(b64);
             if (decoded.length > 3 * 1024 * 1024) return "";
-            Path baseDir = Path.of("chatapp_media").toAbsolutePath().normalize();
-            Files.createDirectories(baseDir);
-            String safeId = (email == null ? "user" : email).replaceAll("[^a-zA-Z0-9._-]", "_");
-            while (safeId.startsWith(".")) safeId = safeId.substring(1);
-            if (safeId.isEmpty()) safeId = "user";
-            Path out = baseDir.resolve("avatar_" + safeId + ".png").normalize();
-            if (!out.startsWith(baseDir)) {
-                throw new SecurityException("Blocked path traversal in avatar filename.");
-            }
-            Files.write(out, decoded);
-            return out.toString();
+            return MediaStorageManager.saveAvatarBytes(email, decoded);
         } catch (Exception e) {
             return "";
         }

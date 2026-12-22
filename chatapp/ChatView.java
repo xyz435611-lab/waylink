@@ -55,9 +55,13 @@ public final class ChatView extends BorderPane {
     private int activeJumpUnreadCount = 0;
     private StackPane activeJumpBtnWrap;
     private Label activeJumpBadge;
+    private boolean autoScrollPinnedToBottom = true;
+    private boolean programmaticScroll = false;
+    private double lastMeasuredContentHeight = 0.0;
     private int secretChatTtlSec = 300;
     private javafx.animation.Timeline secretExpiryTimer;
     private final Map<String, Node> bubbleNodeByMsgId = new HashMap<>();
+    private final Map<String, Label> timeLabelByMsgId = new HashMap<>();
     private boolean showingNewChatPicker = false;
     private boolean use24HourFormat = false;
     private boolean darkMode = true;
@@ -69,6 +73,7 @@ public final class ChatView extends BorderPane {
     private javafx.scene.media.MediaPlayer activeVoicePlayer;
     private Runnable activeVoiceResetUi;
     private Consumer<Models.Message> activeReplyHandler;
+    private Consumer<Models.Message> activeEditHandler;
     private java.util.function.BiConsumer<Models.Message, String> activeEmojiReplyHandler;
 
     public ChatView(String currentUserEmail, String currentUserName, List<Models.ChatThread> threads,
@@ -118,16 +123,22 @@ public final class ChatView extends BorderPane {
         btn.setMnemonicParsing(false);
     }
 
-    private boolean isAtOrNearBottom(ScrollPane scroll, VBox contentBox) {
-        if (scroll == null || contentBox == null) return true;
+    private boolean isScrollable(ScrollPane scroll, VBox contentBox) {
+        if (scroll == null || contentBox == null) return false;
         double contentH = contentBox.getBoundsInLocal().getHeight();
         double viewportH = scroll.getViewportBounds().getHeight();
-        if (contentH <= viewportH + 40) return true;
+        return contentH > viewportH + 40;
+    }
+
+    private boolean isAtOrNearBottom(ScrollPane scroll, VBox contentBox) {
+        if (scroll == null || contentBox == null) return true;
+        if (!isScrollable(scroll, contentBox)) return true;
         return scroll.getVvalue() >= 0.94;
     }
 
     private void scrollToBottom(ScrollPane scroll) {
         if (scroll == null) return;
+        autoScrollPinnedToBottom = true;
         activeJumpUnreadCount = 0;
         if (activeJumpBadge != null) {
             activeJumpBadge.setVisible(false);
@@ -137,11 +148,75 @@ public final class ChatView extends BorderPane {
             activeJumpBtnWrap.setVisible(false);
             activeJumpBtnWrap.setManaged(false);
         }
+        Runnable snap = () -> {
+            if (!autoScrollPinnedToBottom) return;
+            programmaticScroll = true;
+            try {
+                if (activeMessagesBox != null) {
+                    activeMessagesBox.applyCss();
+                    activeMessagesBox.layout();
+                    lastMeasuredContentHeight = activeMessagesBox.getHeight();
+                }
+                scroll.layout();
+                scroll.setVvalue(1.0);
+            } finally {
+                programmaticScroll = false;
+            }
+        };
         Platform.runLater(() -> {
-            if (activeMessagesBox != null) activeMessagesBox.layout();
-            scroll.layout();
-            scroll.setVvalue(1.0);
+            snap.run();
+            // Second pulse ensures newly added multi-line / image / emoji bubbles have final height
+            Platform.runLater(snap);
         });
+    }
+
+    private void applyTimeLabelFormat(Label timeLbl, Models.Message msg) {
+        if (timeLbl == null || msg == null) return;
+        String formattedTime = Models.formatTime(msg.timestamp, use24HourFormat);
+        String editedPrefix = msg.edited ? "edited  " : "";
+        String receipt = "";
+        if (msg.outgoing) {
+            if (msg.status == Models.DeliveryStatus.READ || msg.status == Models.DeliveryStatus.DELIVERED) {
+                receipt = " \u2713\u2713";
+            } else {
+                receipt = " \u2713";
+            }
+        }
+        timeLbl.setText(editedPrefix + formattedTime + receipt);
+        timeLbl.getStyleClass().removeAll("bubble-time", "bubble-time-read", "bubble-time-delivered", "bubble-time-sent");
+        if (msg.outgoing) {
+            if (msg.status == Models.DeliveryStatus.READ) {
+                timeLbl.getStyleClass().add("bubble-time-read");
+            } else if (msg.status == Models.DeliveryStatus.DELIVERED) {
+                timeLbl.getStyleClass().add("bubble-time-delivered");
+            } else {
+                timeLbl.getStyleClass().add("bubble-time-sent");
+            }
+        } else {
+            timeLbl.getStyleClass().add("bubble-time");
+        }
+    }
+
+    private void removeBubbleInPlace(String msgId) {
+        if (msgId == null || activeMessagesBox == null) return;
+        Node node = bubbleNodeByMsgId.remove(msgId);
+        timeLabelByMsgId.remove(msgId);
+        if (node != null) {
+            activeMessagesBox.getChildren().remove(node);
+        }
+    }
+
+    private void replaceBubbleInPlace(Models.Message msg, Models.ChatThread thread) {
+        if (msg == null || msg.msgId == null || activeMessagesBox == null) return;
+        Node oldNode = bubbleNodeByMsgId.get(msg.msgId);
+        if (oldNode != null) {
+            int idx = activeMessagesBox.getChildren().indexOf(oldNode);
+            if (idx >= 0) {
+                activeMessagesBox.getChildren().set(idx, createBubbleRow(msg, thread));
+                return;
+            }
+        }
+        rightPane.getChildren().setAll(buildConversationPane(thread));
     }
 
     private void startSecretExpiryWatcher() {
@@ -231,16 +306,28 @@ public final class ChatView extends BorderPane {
     }
 
     public void updateMessageStatus(String fromUser, String msgId, Models.DeliveryStatus status) {
+        Models.Message updated = null;
         for (Models.ChatThread t : threads) {
             for (Models.Message m : t.messages) {
-                if (m.msgId != null && m.msgId.equals(msgId)) m.status = status;
+                if (m.msgId != null && m.msgId.equals(msgId)) {
+                    m.status = status;
+                    updated = m;
+                }
             }
             for (Models.Message m : t.secretMessages) {
-                if (m.msgId != null && m.msgId.equals(msgId)) m.status = status;
+                if (m.msgId != null && m.msgId.equals(msgId)) {
+                    m.status = status;
+                    updated = m;
+                }
             }
         }
-        if (!showingNewChatPicker && activeThread != null && activeThread.contact.id.equalsIgnoreCase(fromUser)) {
-            rightPane.getChildren().setAll(buildConversationPane(activeThread));
+        // Update tick label in-place without rebuilding rightPane (eliminates delivery/read flicker!)
+        if (updated != null && msgId != null && !showingNewChatPicker
+            && activeThread != null && activeThread.contact.id.equalsIgnoreCase(fromUser)) {
+            Label timeLbl = timeLabelByMsgId.get(msgId);
+            if (timeLbl != null) {
+                applyTimeLabelFormat(timeLbl, updated);
+            }
         }
     }
 
@@ -253,7 +340,7 @@ public final class ChatView extends BorderPane {
         }
         refreshRecentChats();
         if (!showingNewChatPicker && activeThread != null && activeThread.contact.id.equalsIgnoreCase(fromUser)) {
-            rightPane.getChildren().setAll(buildConversationPane(activeThread));
+            removeBubbleInPlace(msgId);
         }
     }
 
@@ -270,6 +357,160 @@ public final class ChatView extends BorderPane {
         if (!showingNewChatPicker && activeThread != null && activeThread.contact.id.equalsIgnoreCase(chatKey)) {
             rightPane.getChildren().setAll(buildConversationPane(activeThread));
         }
+    }
+
+    public void handleRemoteMessageDeleted(String chatKey, String msgId, boolean isPrivate) {
+        if (chatKey == null || msgId == null) return;
+        boolean pinCleared = false;
+        for (Models.ChatThread t : threads) {
+            if (t.contact.id.equalsIgnoreCase(chatKey)) {
+                if (isPrivate) {
+                    t.secretMessages.removeIf(m -> msgId.equals(m.msgId));
+                    if (msgId.equals(t.secretPinnedMsgId)) {
+                        t.secretPinnedMsgId = null;
+                        t.secretPinnedPreview = null;
+                        pinCleared = true;
+                    }
+                } else {
+                    t.messages.removeIf(m -> msgId.equals(m.msgId));
+                    if (msgId.equals(t.pinnedMsgId)) {
+                        t.pinnedMsgId = null;
+                        t.pinnedPreview = null;
+                        pinCleared = true;
+                    }
+                }
+            }
+        }
+        refreshRecentChats();
+        if (!showingNewChatPicker && activeThread != null && activeThread.contact.id.equalsIgnoreCase(chatKey)) {
+            if (pinCleared) {
+                rightPane.getChildren().setAll(buildConversationPane(activeThread));
+            } else {
+                removeBubbleInPlace(msgId);
+            }
+        }
+    }
+
+    public void handleRemoteMessageEdited(String chatKey, String msgId, String newWireBody, boolean isPrivate) {
+        if (chatKey == null || msgId == null) return;
+        Models.Message editedMsg = null;
+        for (Models.ChatThread t : threads) {
+            if (t.contact.id.equalsIgnoreCase(chatKey)) {
+                List<Models.Message> targetList = isPrivate ? t.secretMessages : t.messages;
+                for (Models.Message m : targetList) {
+                    if (msgId.equals(m.msgId)) {
+                        Models.Message.decodeWireBody(newWireBody, m);
+                        m.edited = true;
+                        editedMsg = m;
+                        break;
+                    }
+                }
+            }
+        }
+        refreshRecentChats();
+        if (editedMsg != null && !showingNewChatPicker && activeThread != null
+            && activeThread.contact.id.equalsIgnoreCase(chatKey) && activeThread.privateMode == isPrivate) {
+            replaceBubbleInPlace(editedMsg, activeThread);
+        }
+    }
+
+    public void handleRemoteChatCleared(String chatKey) {
+        if (chatKey == null) return;
+        boolean hadPin = false;
+        for (Models.ChatThread t : threads) {
+            if (t.contact.id.equalsIgnoreCase(chatKey)) {
+                if (t.pinnedPreview != null || t.secretPinnedPreview != null) hadPin = true;
+                t.messages.clear();
+                t.secretMessages.clear();
+                t.pinnedMsgId = null;
+                t.pinnedPreview = null;
+                t.secretPinnedMsgId = null;
+                t.secretPinnedPreview = null;
+            }
+        }
+        refreshRecentChats();
+        if (!showingNewChatPicker && activeThread != null && activeThread.contact.id.equalsIgnoreCase(chatKey)) {
+            if (hadPin || activeMessagesBox == null) {
+                rightPane.getChildren().setAll(buildConversationPane(activeThread));
+            } else {
+                activeMessagesBox.getChildren().clear();
+                bubbleNodeByMsgId.clear();
+                timeLabelByMsgId.clear();
+            }
+        }
+    }
+
+    private void confirmDeleteChatHistory(Models.ChatThread thread) {
+        if (thread == null) return;
+        Alert confirm = new Alert(Alert.AlertType.CONFIRMATION,
+            "Permanently delete all chat history with " + thread.contact.getDisplayName() + "?\nThis action cannot be undone.",
+            ButtonType.OK, ButtonType.CANCEL);
+        confirm.setTitle("Delete Chat History");
+        confirm.setHeaderText("Delete Chat History");
+        ThemeHelper.styleDialog(confirm, darkMode);
+        if (confirm.showAndWait().orElse(ButtonType.CANCEL) != ButtonType.OK) return;
+
+        boolean hadPin = thread.pinnedPreview != null || thread.secretPinnedPreview != null;
+        thread.messages.clear();
+        thread.secretMessages.clear();
+        thread.pinnedMsgId = null;
+        thread.pinnedPreview = null;
+        thread.secretPinnedMsgId = null;
+        thread.secretPinnedPreview = null;
+        if (!showingNewChatPicker && activeThread == thread) {
+            if (hadPin || activeMessagesBox == null) {
+                rightPane.getChildren().setAll(buildConversationPane(thread));
+            } else {
+                activeMessagesBox.getChildren().clear();
+                bubbleNodeByMsgId.clear();
+                timeLabelByMsgId.clear();
+            }
+        }
+        refreshRecentChats();
+
+        String peerId = thread.contact.id;
+        new Thread(() -> CloudSession.deleteChatHistory(peerId), "waylink-delete-history").start();
+    }
+
+    private void confirmDeleteMessage(Models.Message msg, Models.ChatThread thread) {
+        if (msg == null || thread == null) return;
+        Alert confirm = new Alert(Alert.AlertType.CONFIRMATION,
+            "Delete this message from the conversation?",
+            ButtonType.OK, ButtonType.CANCEL);
+        confirm.setTitle("Delete Message");
+        confirm.setHeaderText(null);
+        ThemeHelper.styleDialog(confirm, darkMode);
+        if (confirm.showAndWait().orElse(ButtonType.CANCEL) != ButtonType.OK) return;
+
+        boolean pinCleared = false;
+        if (msg.isPrivate) {
+            thread.secretMessages.remove(msg);
+            if (msg.msgId != null && msg.msgId.equals(thread.secretPinnedMsgId)) {
+                thread.secretPinnedMsgId = null;
+                thread.secretPinnedPreview = null;
+                pinCleared = true;
+            }
+        } else {
+            thread.messages.remove(msg);
+            if (msg.msgId != null && msg.msgId.equals(thread.pinnedMsgId)) {
+                thread.pinnedMsgId = null;
+                thread.pinnedPreview = null;
+                pinCleared = true;
+            }
+        }
+        if (!showingNewChatPicker && activeThread == thread) {
+            if (pinCleared) {
+                rightPane.getChildren().setAll(buildConversationPane(thread));
+            } else {
+                removeBubbleInPlace(msg.msgId);
+            }
+        }
+        refreshRecentChats();
+
+        String msgId = msg.msgId;
+        String peerId = thread.contact.id;
+        boolean isPrivate = msg.isPrivate;
+        new Thread(() -> CloudSession.deleteMessage(msgId, peerId, isPrivate), "waylink-delete-msg").start();
     }
 
     public void receiveDirectMessage(String fromEmail, String msgId, long timestamp, String text, boolean isPrivate) {
@@ -372,25 +613,25 @@ public final class ChatView extends BorderPane {
         }
         if (!showingNewChatPicker && activeThread == targetThread && activeMessagesBox != null
             && targetThread.privateMode == incoming.isPrivate) {
+            boolean shouldAutoScroll = autoScrollPinnedToBottom || isAtOrNearBottom(activeMsgScroll, activeMessagesBox);
             if (targetThread.privateMode && targetThread.secretMessages.size() == 1) {
-                rightPane.getChildren().setAll(buildConversationPane(targetThread));
+                activeMessagesBox.getChildren().clear();
+            }
+            activeMessagesBox.getChildren().add(createBubbleRow(incoming, targetThread));
+            updateStatusLabel(activeStatusLbl, activeThread.contact);
+            if (shouldAutoScroll) {
+                scrollToBottom(activeMsgScroll);
             } else {
-                boolean nearBottom = isAtOrNearBottom(activeMsgScroll, activeMessagesBox);
-                activeMessagesBox.getChildren().add(createBubbleRow(incoming, targetThread));
-                updateStatusLabel(activeStatusLbl, activeThread.contact);
-                if (nearBottom) {
-                    scrollToBottom(activeMsgScroll);
-                } else {
-                    activeJumpUnreadCount++;
-                    if (activeJumpBadge != null) {
-                        activeJumpBadge.setText(String.valueOf(activeJumpUnreadCount));
-                        activeJumpBadge.setVisible(true);
-                        activeJumpBadge.setManaged(true);
-                    }
-                    if (activeJumpBtnWrap != null) {
-                        activeJumpBtnWrap.setVisible(true);
-                        activeJumpBtnWrap.setManaged(true);
-                    }
+                autoScrollPinnedToBottom = false;
+                activeJumpUnreadCount++;
+                if (activeJumpBadge != null) {
+                    activeJumpBadge.setText(String.valueOf(activeJumpUnreadCount));
+                    activeJumpBadge.setVisible(true);
+                    activeJumpBadge.setManaged(true);
+                }
+                if (activeJumpBtnWrap != null) {
+                    activeJumpBtnWrap.setVisible(true);
+                    activeJumpBtnWrap.setManaged(true);
                 }
             }
             markMessageSeen(targetThread, incoming, senderEmail);
@@ -450,7 +691,7 @@ public final class ChatView extends BorderPane {
             activeMessagesBox.getChildren().add(createBubbleRow(msg, activeThread));
         }
         refreshRecentChats();
-        if (activeMsgScroll != null) Platform.runLater(() -> activeMsgScroll.setVvalue(1.0));
+        if (activeMsgScroll != null) scrollToBottom(activeMsgScroll);
         if (socketClient != null && socketClient.isOpen()) {
             if (recipient.isGroup) {
                 socketClient.sendGroupMessage(recipient.id.substring("group:".length()), currentUserEmail, currentUserName, now, msg.msgId, text);
@@ -652,7 +893,16 @@ public final class ChatView extends BorderPane {
             HBox.setHgrow(textCol, Priority.ALWAYS);
 
             row.getChildren().addAll(avatar, textCol);
+            ContextMenu rowCtx = new ContextMenu();
+            MenuItem delHistItem = new MenuItem("Delete Chat History");
+            delHistItem.setOnAction(ev -> confirmDeleteChatHistory(thread));
+            rowCtx.getItems().add(delHistItem);
+            row.setOnContextMenuRequested(ev -> {
+                rowCtx.show(row, ev.getScreenX(), ev.getScreenY());
+                ev.consume();
+            });
             row.setOnMouseClicked(e -> {
+                if (e.getButton() != javafx.scene.input.MouseButton.PRIMARY) return;
                 showingNewChatPicker = false;
                 selectThread(thread);
             });
@@ -955,6 +1205,13 @@ public final class ChatView extends BorderPane {
         mediaLinksBtn.setTooltip(new Tooltip("Shared Media & Links"));
         mediaLinksBtn.setOnAction(e -> openSharedMediaDialog(thread.contact));
 
+        Button deleteHistoryBtn = new Button();
+        deleteHistoryBtn.setGraphic(Icons.svg(Icons.DELETE_TRASH, 18, Color.web("#FF453A")));
+        deleteHistoryBtn.getStyleClass().add("icon-btn");
+        configureIconButton(deleteHistoryBtn);
+        deleteHistoryBtn.setTooltip(new Tooltip("Delete Chat History"));
+        deleteHistoryBtn.setOnAction(e -> confirmDeleteChatHistory(thread));
+
         Button videoCallBtn = new Button();
         videoCallBtn.setGraphic(Icons.svg(Icons.VIDEO_CALL, 20, Color.web("#27E85A")));
         videoCallBtn.getStyleClass().add("icon-btn");
@@ -984,7 +1241,7 @@ public final class ChatView extends BorderPane {
         HBox.setHgrow(rightSpacer, Priority.ALWAYS);
 
         HBox header = new HBox(8, backChatsBtn, leftSpacer, titleBox, rightSpacer,
-            addMemberBtn, leaveGroupBtn, privateBtn, mediaLinksBtn, videoCallBtn, callBtn, avatar);
+            addMemberBtn, leaveGroupBtn, privateBtn, mediaLinksBtn, deleteHistoryBtn, videoCallBtn, callBtn, avatar);
         header.getStyleClass().add("header-bar");
         header.setAlignment(Pos.CENTER);
 
@@ -1064,8 +1321,9 @@ public final class ChatView extends BorderPane {
             topStack.getChildren().add(pinBar);
         }
 
-        // Quoted Reply Composer Preview Bar
+        // Quoted Reply / Edit Message Composer Preview Bar
         Models.Message[] replyingTo = {null};
+        Models.Message[] editingMsg = {null};
         Label replyWhoLbl = new Label();
         replyWhoLbl.setStyle("-fx-font-size: 12px; -fx-font-weight: bold; -fx-text-fill: " + (darkMode ? "#27E85A;" : "#6415D5;"));
         StackPane replySnippetSlot = new StackPane();
@@ -1078,7 +1336,7 @@ public final class ChatView extends BorderPane {
         cancelReplyBtn.setGraphic(Icons.svg(Icons.CLOSE, 14, Color.web("#8E92A4")));
         cancelReplyBtn.getStyleClass().add("icon-btn");
         configureIconButton(cancelReplyBtn);
-        cancelReplyBtn.setTooltip(new Tooltip("Cancel Reply"));
+        cancelReplyBtn.setTooltip(new Tooltip("Cancel"));
 
         HBox replyInnerBox = new HBox(10, Icons.replyIcon(darkMode, 16), replyTextCol, cancelReplyBtn);
         replyInnerBox.getStyleClass().add("reply-preview-box");
@@ -1092,11 +1350,15 @@ public final class ChatView extends BorderPane {
 
         cancelReplyBtn.setOnAction(e -> {
             replyingTo[0] = null;
+            editingMsg[0] = null;
             replyPreviewBar.setVisible(false);
             replyPreviewBar.setManaged(false);
         });
 
         bubbleNodeByMsgId.clear();
+        timeLabelByMsgId.clear();
+        this.autoScrollPinnedToBottom = true;
+        this.lastMeasuredContentHeight = 0.0;
         VBox messagesBox = new VBox(8);
         messagesBox.setPadding(new Insets(14, 16, 14, 16));
         ScrollPane msgScroll = new ScrollPane(messagesBox);
@@ -1131,13 +1393,49 @@ public final class ChatView extends BorderPane {
         this.activeJumpBadge = jumpBadge;
         this.activeJumpBtnWrap = jumpWrap;
 
+        // Detect deliberate upward wheel scroll so we unpin auto-scroll immediately
+        msgScroll.addEventFilter(javafx.scene.input.ScrollEvent.SCROLL, ev -> {
+            if (ev.getDeltaY() > 0 && isScrollable(msgScroll, messagesBox)) {
+                autoScrollPinnedToBottom = false;
+            }
+        });
+
         msgScroll.vvalueProperty().addListener((obs, o, n) -> {
+            if (programmaticScroll) return;
+            // Ignore transient vvalue dip caused by messagesBox growing in height during layout
+            if (Math.abs(messagesBox.getHeight() - lastMeasuredContentHeight) > 1.0) return;
             if (isAtOrNearBottom(msgScroll, messagesBox)) {
+                autoScrollPinnedToBottom = true;
                 activeJumpUnreadCount = 0;
                 jumpBadge.setVisible(false);
                 jumpBadge.setManaged(false);
                 jumpWrap.setVisible(false);
                 jumpWrap.setManaged(false);
+            } else if (isScrollable(msgScroll, messagesBox) && n.doubleValue() < 0.94) {
+                autoScrollPinnedToBottom = false;
+            }
+        });
+
+        // Follow bottom seamlessly after JavaFX finishes laying out newly added bubbles
+        messagesBox.heightProperty().addListener((obs, oldH, newH) -> {
+            lastMeasuredContentHeight = newH.doubleValue();
+            if (autoScrollPinnedToBottom) {
+                programmaticScroll = true;
+                try {
+                    msgScroll.setVvalue(1.0);
+                } finally {
+                    programmaticScroll = false;
+                }
+                Platform.runLater(() -> {
+                    if (autoScrollPinnedToBottom) {
+                        programmaticScroll = true;
+                        try {
+                            msgScroll.setVvalue(1.0);
+                        } finally {
+                            programmaticScroll = false;
+                        }
+                    }
+                });
             }
         });
 
@@ -1497,6 +1795,7 @@ public final class ChatView extends BorderPane {
         };
 
         this.activeReplyHandler = targetMsg -> {
+            editingMsg[0] = null;
             replyingTo[0] = targetMsg;
             String who = targetMsg.outgoing ? "Replying to yourself"
                 : "Replying to " + (thread.contact.isGroup && targetMsg.senderName != null && !targetMsg.senderName.isBlank()
@@ -1524,6 +1823,23 @@ public final class ChatView extends BorderPane {
             input.requestFocus();
         };
 
+        this.activeEditHandler = targetMsg -> {
+            if (targetMsg == null || !targetMsg.outgoing || (targetMsg.mediaType != null && !targetMsg.mediaType.isBlank())) return;
+            replyingTo[0] = null;
+            editingMsg[0] = targetMsg;
+            String orig = targetMsg.text == null ? "" : targetMsg.text;
+            replyWhoLbl.setText("Editing message");
+            Label editSnippetLbl = new Label(orig);
+            editSnippetLbl.getStyleClass().add("row-subtitle");
+            editSnippetLbl.setMaxWidth(460);
+            replySnippetSlot.getChildren().setAll(editSnippetLbl);
+            replyPreviewBar.setVisible(true);
+            replyPreviewBar.setManaged(true);
+            input.setText(orig);
+            input.requestFocus();
+            input.positionCaret(orig.length());
+        };
+
         this.activeEmojiReplyHandler = (targetMsg, em) -> {
             if (thread.contact.blocked || em == null || em.isBlank()) return;
             dispatchTextMessage.accept(em, targetMsg);
@@ -1541,13 +1857,42 @@ public final class ChatView extends BorderPane {
             }
         }
 
-        Platform.runLater(() -> msgScroll.setVvalue(1.0));
-
         Runnable sendAction = () -> {
             if (thread.contact.blocked) return;
             String text = input.getText() == null ? "" : input.getText().trim();
             if (!text.isEmpty()) {
                 typingStopTimer.stop();
+                if (editingMsg[0] != null) {
+                    Models.Message target = editingMsg[0];
+                    editingMsg[0] = null;
+                    replyPreviewBar.setVisible(false);
+                    replyPreviewBar.setManaged(false);
+                    input.clear();
+                    if (!text.equals(target.text)) {
+                        target.text = text;
+                        target.edited = true;
+                        String wireBody = Models.Message.encodeWireBody(target);
+                        boolean updatedPin = false;
+                        if (target.msgId != null && target.msgId.equals(thread.pinnedMsgId)) {
+                            thread.pinnedPreview = text;
+                            updatedPin = true;
+                        } else if (target.msgId != null && target.msgId.equals(thread.secretPinnedMsgId)) {
+                            thread.secretPinnedPreview = text;
+                            updatedPin = true;
+                        }
+                        if (updatedPin) {
+                            rightPane.getChildren().setAll(buildConversationPane(thread));
+                        } else {
+                            replaceBubbleInPlace(target, thread);
+                        }
+                        refreshRecentChats();
+                        String msgId = target.msgId;
+                        String peerId = thread.contact.id;
+                        boolean isPriv = target.isPrivate;
+                        new Thread(() -> CloudSession.editMessage(msgId, peerId, wireBody, isPriv), "waylink-edit-msg").start();
+                    }
+                    return;
+                }
                 Models.Message replyTarget = replyingTo[0];
                 replyingTo[0] = null;
                 replyPreviewBar.setVisible(false);
@@ -1644,32 +1989,36 @@ public final class ChatView extends BorderPane {
         }
         try {
             String name = file.getName();
-            String lower = name.toLowerCase();
+            String subCat = MediaStorageManager.resolveSubfolder(name, forcedType);
             String mediaType = forcedType != null ? forcedType
-                : (lower.endsWith(".png") || lower.endsWith(".jpg") || lower.endsWith(".jpeg") || lower.endsWith(".gif") || lower.endsWith(".webp"))
-                ? "IMAGE"
-                : (lower.endsWith(".mp4") || lower.endsWith(".mov") || lower.endsWith(".mkv") || lower.endsWith(".avi") || lower.endsWith(".webm"))
-                ? "VIDEO"
-                : (lower.endsWith(".mp3") || lower.endsWith(".wav") || lower.endsWith(".ogg") || lower.endsWith(".m4a"))
-                ? "AUDIO"
-                : (lower.endsWith(".pdf") || lower.endsWith(".docx") || lower.endsWith(".doc") || lower.endsWith(".xlsx") || lower.endsWith(".xls") || lower.endsWith(".pptx") || lower.endsWith(".ppt"))
-                ? "DOC"
-                : "FILE";
+                : switch (subCat) {
+                    case MediaStorageManager.SUB_PHOTOS -> "IMAGE";
+                    case MediaStorageManager.SUB_VIDEO -> "VIDEO";
+                    case MediaStorageManager.SUB_AUDIO -> "AUDIO";
+                    case MediaStorageManager.SUB_DOCUMENTS -> "DOC";
+                    default -> "FILE";
+                };
 
             byte[] bytes = "IMAGE".equals(mediaType) ? MediaHelper.compressImageIfNeeded(file) : Files.readAllBytes(file.toPath());
             String size = bytes.length >= 1024 * 1024
                 ? String.format("%.1f MB", bytes.length / (1024.0 * 1024.0))
                 : Math.max(1, bytes.length / 1024) + " KB";
 
-            Path mediaDir = Path.of("chatapp_media");
-            Files.createDirectories(mediaDir);
-            Path localCopy = mediaDir.resolve(System.currentTimeMillis() + "_" + name.replaceAll("[^a-zA-Z0-9._-]", "_"));
-            Files.write(localCopy, bytes);
+            // Route sent media into categorized user media storage folder (avoid duplicating freshly recorded voice WAVs)
+            String localPathStr;
+            Path activeRoot = MediaStorageManager.isStorageHealthy() ? MediaStorageManager.getActiveMediaRoot() : null;
+            Path fileAbs = file.toPath().toAbsolutePath().normalize();
+            if ("AUDIO".equals(mediaType) && activeRoot != null && fileAbs.startsWith(activeRoot)) {
+                localPathStr = fileAbs.toString();
+            } else {
+                String saved = MediaStorageManager.saveMediaBytes(name, bytes, mediaType, false);
+                localPathStr = (saved != null && !saved.isBlank()) ? saved : fileAbs.toString();
+            }
 
             long now = System.currentTimeMillis();
             Models.DeliveryStatus st = (!thread.contact.isGroup && thread.contact.online)
                 ? Models.DeliveryStatus.DELIVERED : Models.DeliveryStatus.SENT;
-            Models.Message att = Models.Message.media(null, mediaType, name, size, localCopy.toAbsolutePath().toString(), now, true, st, Color.web("#6415D5"));
+            Models.Message att = Models.Message.media(null, mediaType, name, size, localPathStr, now, true, st, Color.web("#6415D5"));
             att.isPrivate = thread.privateMode;
             if (thread.privateMode) {
                 att.expiresAtEpochMs = now + (secretChatTtlSec * 1000L);
@@ -1953,6 +2302,16 @@ public final class ChatView extends BorderPane {
                 rightPane.getChildren().setAll(buildConversationPane(thread));
             });
             textCtx.getItems().addAll(tReply, tCopy, tAll, new SeparatorMenuItem(), tFwd, tPin);
+            if (msg.outgoing) {
+                MenuItem tEdit = new MenuItem("Edit Message");
+                tEdit.setOnAction(e -> {
+                    if (activeEditHandler != null) activeEditHandler.accept(msg);
+                });
+                textCtx.getItems().add(tEdit);
+            }
+            MenuItem tDel = new MenuItem("Delete Message");
+            tDel.setOnAction(e -> confirmDeleteMessage(msg, thread));
+            textCtx.getItems().add(tDel);
             body.setContextMenu(textCtx);
 
             if (hasEmoji) {
@@ -1967,28 +2326,10 @@ public final class ChatView extends BorderPane {
             }
         }
 
-        String formattedTime = Models.formatTime(msg.timestamp, use24HourFormat);
-        String receipt = "";
-        if (msg.outgoing) {
-            if (msg.status == Models.DeliveryStatus.READ) {
-                receipt = " \u2713\u2713";
-            } else if (msg.status == Models.DeliveryStatus.DELIVERED) {
-                receipt = " \u2713\u2713";
-            } else {
-                receipt = " \u2713";
-            }
-        }
-        Label timeLbl = new Label(formattedTime + receipt);
-        if (msg.outgoing) {
-            if (msg.status == Models.DeliveryStatus.READ) {
-                timeLbl.getStyleClass().add("bubble-time-read");
-            } else if (msg.status == Models.DeliveryStatus.DELIVERED) {
-                timeLbl.getStyleClass().add("bubble-time-delivered");
-            } else {
-                timeLbl.getStyleClass().add("bubble-time-sent");
-            }
-        } else {
-            timeLbl.getStyleClass().add("bubble-time");
+        Label timeLbl = new Label();
+        applyTimeLabelFormat(timeLbl, msg);
+        if (msg.msgId != null) {
+            timeLabelByMsgId.put(msg.msgId, timeLbl);
         }
         HBox timeRow = new HBox(timeLbl);
         timeRow.setAlignment(Pos.CENTER_RIGHT);
@@ -2022,6 +2363,17 @@ public final class ChatView extends BorderPane {
             rightPane.getChildren().setAll(buildConversationPane(thread));
         });
         ctx.getItems().addAll(replyItem, copyItem, forwardItem, pinItem);
+        if (msg.outgoing && (msg.mediaType == null || msg.mediaType.isBlank())) {
+            MenuItem editItem = new MenuItem("Edit Message");
+            editItem.setOnAction(e -> {
+                if (activeEditHandler != null) activeEditHandler.accept(msg);
+            });
+            ctx.getItems().add(editItem);
+        }
+        MenuItem deleteItem = new MenuItem("Delete Message");
+        deleteItem.setOnAction(e -> confirmDeleteMessage(msg, thread));
+        ctx.getItems().add(new SeparatorMenuItem());
+        ctx.getItems().add(deleteItem);
         bubble.setOnContextMenuRequested(e -> ctx.show(bubble, e.getScreenX(), e.getScreenY()));
 
         // Hover quick actions: Reply icon + Emoji quick-reply icon

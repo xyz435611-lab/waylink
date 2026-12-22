@@ -129,9 +129,7 @@ public class MediaHelper {
             line.open(format);
             line.start();
 
-            Path dir = Path.of("chatapp_media");
-            Files.createDirectories(dir);
-            outFile = dir.resolve("voice_" + System.currentTimeMillis() + ".wav").toFile();
+            outFile = MediaStorageManager.resolveVoiceRecordingPath().toFile();
             recording = true;
 
             ByteArrayOutputStream pcmBuffer = new ByteArrayOutputStream();

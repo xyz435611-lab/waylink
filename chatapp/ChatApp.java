@@ -161,6 +161,11 @@ public class ChatApp extends Application {
     }
 
     private void showMainChatInterface() {
+        // Verify / create per-user media storage folders (with C:<->D: fallback) on every launch
+        String storageUser = (currentUser.username != null && !currentUser.username.isBlank())
+            ? currentUser.username : currentUser.email;
+        MediaStorageManager.initializeForUser(storageUser);
+
         contacts = CloudSession.loadContacts(currentUser.email);
         contacts.addAll(CloudSession.loadGroups(currentUser.email));
         chatThreads = new ArrayList<>();
@@ -317,6 +322,11 @@ public class ChatApp extends Application {
                 this::refreshJwtInBackground
             );
             socketClient.setRtcSignalHandler(this::handleIncomingRtcSignal);
+            socketClient.setChatManagementHandlers(
+                (chatKey, msgId, isPrivate) -> chatView.handleRemoteMessageDeleted(chatKey, msgId, isPrivate),
+                (chatKey, msgId, newBody, isPrivate) -> chatView.handleRemoteMessageEdited(chatKey, msgId, newBody, isPrivate),
+                chatKey -> chatView.handleRemoteChatCleared(chatKey)
+            );
             String activeJwt = CloudSession.getActiveAccessJwt(currentUser.email);
             socketClient.authenticateSession(currentUser.email, activeJwt);
             primaryStage.setTitle("waylink \u2014 " + currentUser.username + " (Online)");

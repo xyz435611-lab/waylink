@@ -219,6 +219,7 @@ public class Models {
         public boolean outgoing;
         public DeliveryStatus status;
         public boolean isPrivate;
+        public boolean edited;
         public long expiresAtEpochMs;
         public String mediaType; // null, IMAGE, VIDEO, AUDIO, DOC, FILE
         public String attachmentName;
